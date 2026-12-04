@@ -57,7 +57,7 @@ const seedData = () => {
 }
 
 function BrandLogo({ small = false }: { small?: boolean }) {
-  return <div className={`brand-crop ${small ? 'brand-crop-small' : ''}`} role="img" aria-label="Independence View Loft Tours and Shuttle logo"><img src="/dashboard-reference.png" alt="" /></div>
+  return <div className={`brand-crop ${small ? 'brand-crop-small' : ''}`} role="img" aria-label="Independence View Loft Tours and Shuttle logo"><img src="/company-logo.jpg" alt="" /></div>
 }
 function StatusPill({ status }: { status: DocStatus }) {
   return <span className={`status-pill status-${status.toLowerCase().replaceAll(' ', '-')}`}>{status}</span>
@@ -171,13 +171,9 @@ export function BusinessManager() {
     pdf.setFillColor(navy); pdf.rect(0, 0, 210, 7, 'F')
     try {
       const logo = new Image()
-      logo.src = '/dashboard-reference.png'
+      logo.src = '/company-logo.jpg'
       await logo.decode()
-      const canvas = document.createElement('canvas')
-      canvas.width = 450; canvas.height = 200
-      const context = canvas.getContext('2d')
-      context?.drawImage(logo, 50, 4, 225, 100, 0, 0, 450, 200)
-      pdf.addImage(canvas.toDataURL('image/png'), 'PNG', 15, 10, 48, 21)
+      pdf.addImage(logo, 'JPEG', 15, 10, 48, 21)
     } catch { /* Continue with the document if the optional logo asset cannot be decoded. */ }
     pdf.setFont('helvetica', 'bold'); pdf.setFontSize(15); pdf.setTextColor(navy)
     pdf.text(settings.businessName.toUpperCase(), 69, 19, { maxWidth: 125 })

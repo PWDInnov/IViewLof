@@ -52,9 +52,8 @@ button { color: inherit; cursor: pointer; }
 .header-brand, .header-actions, .today, .top-button, .admin-button { display: flex; align-items: center; }
 .header-brand { min-width: 0; gap: 20px; }
 .brand-crop { position: relative; width: 225px; height: 88px; overflow: hidden; flex: 0 0 auto; background: var(--white); }
-.brand-crop img { position: absolute; width: 1672px; max-width: none; height: 941px; left: -51px; top: -4px; }
+.brand-crop img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .brand-crop-small { width: 230px; height: 104px; background: var(--white); }
-.brand-crop-small img { left: -47px; top: -3px; }
 .header-divider { height: 48px; width: 1px; background: var(--white); opacity: .55; }
 .header-brand h1 { margin: 0; font-size: 28px; line-height: 1.15; letter-spacing: -.6px; font-weight: 700; }
 .header-brand p { margin: 5px 0 0; color: var(--white); font-size: 14px; white-space: nowrap; }
@@ -245,7 +244,6 @@ button { color: inherit; cursor: pointer; }
 @media (max-width: 1190px) {
   .topbar { padding: 10px 16px; }
   .brand-crop { width: 170px; height: 65px; }
-  .brand-crop img { transform: scale(.88); transform-origin: top left; }
   .header-brand { gap: 13px; }
   .header-brand h1 { font-size: 24px; }
   .header-brand p { font-size: 11px; }
@@ -254,14 +252,12 @@ button { color: inherit; cursor: pointer; }
   .preview-panel { grid-column: 1 / -1; }
   .paper-preview { min-height: 450px; }
   .brand-crop-small { width: 260px; height: 112px; }
-  .brand-crop-small img { transform: none; }
   .preview-actions { flex-wrap: nowrap; }
 }
 @media (max-width: 760px) {
   .topbar { min-height: auto; align-items: flex-start; flex-direction: column; gap: 9px; padding: 10px 12px; }
   .header-brand { width: 100%; gap: 9px; }
   .brand-crop { width: 104px; height: 49px; }
-  .brand-crop img { transform: scale(.53); transform-origin: top left; left: -51px; top: -4px; }
   .header-divider { height: 37px; }
   .header-brand h1 { font-size: 20px; }
   .header-brand p { display: none; }
@@ -311,7 +307,6 @@ button { color: inherit; cursor: pointer; }
   .paper-preview { display: none; min-height: 510px; padding: 10px; }
   .preview-expanded .paper-preview { display: flex; }
   .brand-crop-small { width: 175px; height: 82px; }
-  .brand-crop-small img { transform: scale(.76); transform-origin: top left; left: -47px; top: -3px; }
   .company-contact { font-size: 8px; }
   .company-contact strong { font-size: 9px; }
   .paper-title-row h3 { min-width: 83px; font-size: 15px; }
