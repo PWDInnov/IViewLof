@@ -5,4 +5,6 @@ minimumReleaseAgeExclude:
   - next
 
 allowBuilds:
-  core-js: set this to true or false
+  '@firebase/util': false
+  core-js: false
+  protobufjs: false

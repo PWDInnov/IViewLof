@@ -1,0 +1,89 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isAdministrator() {
+      return signedIn()
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.active == true
+        && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role in ['admin', 'administrator'];
+    }
+
+    match /users/{userId} {
+      allow get: if signedIn() && request.auth.uid == userId || isAdministrator();
+      allow list: if isAdministrator();
+      allow create, delete: if false;
+      allow update: if isAdministrator()
+        || (signedIn() && request.auth.uid == userId
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['lastLogin']));
+    }
+
+    match /company_settings/{settingId} {
+      allow read, write: if isAdministrator();
+    }
+
+    match /customers/{customerId} {
+      allow read, write: if isAdministrator();
+    }
+
+    match /services/{serviceId} {
+      allow read, write: if isAdministrator();
+    }
+
+    match /documents/{documentId} {
+      allow read: if isAdministrator();
+      allow create: if isAdministrator()
+        && request.resource.data.createdBy == request.auth.uid
+        && request.resource.data.status in ['draft', 'issued'];
+      allow update: if isAdministrator() && (
+        (resource.data.status == 'draft'
+          && request.resource.data.documentNumber == resource.data.documentNumber
+          && request.resource.data.createdBy == resource.data.createdBy
+          && request.resource.data.status in ['draft', 'issued'])
+        || (resource.data.documentType == 'quotation'
+          && resource.data.status in ['issued', 'accepted']
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
+          && request.resource.data.status in ['accepted', 'rejected', 'expired', 'cancelled', 'void'])
+        || (resource.data.documentType == 'invoice'
+          && resource.data.status in ['issued', 'partially_paid', 'overdue']
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['amountPaid', 'outstandingBalance', 'status', 'updatedAt'])
+          && request.resource.data.amountPaid >= resource.data.amountPaid
+          && request.resource.data.amountPaid <= resource.data.grandTotal
+          && request.resource.data.outstandingBalance >= 0
+          && request.resource.data.status in ['partially_paid', 'paid', 'overdue'])
+      );
+      allow delete: if false;
+      match /items/{itemId} {
+        function parentPath() {
+          return /databases/$(database)/documents/documents/$(documentId);
+        }
+        allow read: if isAdministrator();
+        allow create, update, delete: if isAdministrator()
+          && ((!exists(parentPath()) && getAfter(parentPath()).data.status in ['draft', 'issued'])
+            || (exists(parentPath()) && get(parentPath()).data.status == 'draft'
+              && getAfter(parentPath()).data.status in ['draft', 'issued']));
+      }
+    }
+
+    match /payments/{paymentId} {
+      allow read, create: if isAdministrator();
+      allow update, delete: if false;
+    }
+
+    match /document_sequences/{sequenceId} {
+      allow read, write: if isAdministrator();
+    }
+
+    match /audit_logs/{auditId} {
+      allow read, create: if isAdministrator();
+      allow update, delete: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
