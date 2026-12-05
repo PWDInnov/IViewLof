@@ -123,7 +123,7 @@ const mapSettings = (data: DocumentData): SettingsData => ({
   invoiceSequence: Number(data.invoiceSequence ?? 1),
   quotationSequence: Number(data.quotationSequence ?? 1),
   receiptSequence: Number(data.receiptSequence ?? 1),
-  stampStoragePath: String(data.stampStoragePath ?? ''),
+  stampStoragePath: String(data.stampStoragePath ?? '/company-stamp.png'),
 })
 
 function netForItem(item: Item) {
@@ -258,13 +258,15 @@ export async function uploadPrivateImage(storage: FirebaseStorage, path: string,
 
 export function useStorageImage(path: string | undefined) {
   const { storage } = useRequiredFirebaseServices()
-  const asset = useSWR<Blob>(path ? `firebase-storage-image:${path}` : null, async () => {
+  const asset = useSWR<Blob | string>(path ? `firebase-storage-image:${path}` : null, async () => {
+    if (path?.startsWith('/')) return path
     const bytes = await getBytes(storageRef(storage, path!), 2 * 1024 * 1024)
     const contentType = path?.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg'
     return new Blob([bytes], { type: contentType })
   }, { revalidateOnFocus: false, revalidateOnReconnect: false })
   const [url, setUrl] = useState<string>()
   useEffect(() => {
+    if (typeof asset.data === 'string') { setUrl(asset.data); return }
     if (!asset.data) { setUrl(undefined); return }
     const objectUrl = URL.createObjectURL(asset.data)
     setUrl(objectUrl)

@@ -21,7 +21,7 @@ export type SettingsData = { businessName: string; tradingName: string; address:
 
 const today = new Date().toISOString().slice(0, 10)
 const emptyCustomer: Customer = { id: '', name: '', company: '', phone: '', email: '', address: '', attention: '' }
-const defaultSettings: SettingsData = { businessName: 'Independence View Loft Tours and Shuttle', tradingName: 'Independence View Loft', address: '', postalAddress: '', phone: '', email: '', website: '', registration: '', vatNumber: '', accountName: '', bank: '', accountNumber: '', branch: '', branchCode: '', swift: '', vatRegistered: false, vatRate: 15, vatInclusive: false, paymentTerms: 'Payment due within 7 days.', invoicePrefix: 'INV', quotationPrefix: 'QTN', receiptPrefix: 'RCP', invoiceSequence: 1, quotationSequence: 1, receiptSequence: 1, stampStoragePath: '' }
+const defaultSettings: SettingsData = { businessName: 'Independence View Loft Tours and Shuttle', tradingName: 'Independence View Loft', address: '', postalAddress: '', phone: '', email: '', website: '', registration: '', vatNumber: '', accountName: '', bank: '', accountNumber: '', branch: '', branchCode: '', swift: '', vatRegistered: false, vatRate: 15, vatInclusive: false, paymentTerms: 'Payment due within 7 days.', invoicePrefix: 'INV', quotationPrefix: 'QTN', receiptPrefix: 'RCP', invoiceSequence: 1, quotationSequence: 1, receiptSequence: 1, stampStoragePath: '/company-stamp.png' }
 const newItem = (): Item => ({ id: crypto.randomUUID(), description: '', quantity: 1, unitPrice: 0, discount: 0, vat: true })
 const money = (n: number) => `N$ ${n.toLocaleString('en-NA', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
 const dateLabel = (value: string) => value ? new Date(`${value}T00:00:00`).toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' }) : '—'
@@ -351,10 +351,11 @@ export function BusinessManager() {
     pdf.text(`Date: ${dateLabel(current.date)}`, 113, signatureY + 32)
     if (pdfStamp) {
       const dimensions = pdf.getImageProperties(pdfStamp)
-      const scale = Math.min(24 / dimensions.width, 24 / dimensions.height, 1)
-      pdf.addImage(pdfStamp, storageImageFormat(documentCompany.stampStoragePath), 159, signatureY - 2, dimensions.width * scale, dimensions.height * scale)
+      const scale = Math.min(59 / dimensions.width, 23 / dimensions.height, 1)
+      pdf.addImage(pdfStamp, storageImageFormat(documentCompany.stampStoragePath), 132, signatureY - 2, dimensions.width * scale, dimensions.height * scale)
     } else {
-      pdf.setDrawColor(gold); pdf.circle(171, signatureY + 10, 9); pdf.setFontSize(5); pdf.setTextColor(110); pdf.text('COMPANY STAMP', 171, signatureY + 11, { align: 'center' })
+      pdf.setDrawColor(205); pdf.rect(132, signatureY - 2, 59, 23)
+      pdf.setFontSize(7); pdf.setTextColor(110); pdf.text('COMPANY STAMP', 161.5, signatureY + 11, { align: 'center' })
     }
     y = detailsY + 54
     pdf.setFont('helvetica', 'bold'); pdf.setTextColor(45); pdf.setFontSize(8); pdf.text('NOTES & TERMS', 15, y); y += 5
