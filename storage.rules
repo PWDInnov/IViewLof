@@ -1,0 +1,32 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isAdministrator() {
+      return request.auth != null
+        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.active == true
+        && firestore.get(/databases/(default)/documents/users/$(request.auth.uid)).data.role in ['admin', 'administrator'];
+    }
+
+    function isValidImage() {
+      return request.resource != null
+        && request.resource.size <= 2 * 1024 * 1024
+        && request.resource.contentType in ['image/png', 'image/jpeg'];
+    }
+
+    match /company-assets/stamps/{userId}/{fileName} {
+      allow read: if isAdministrator();
+      allow create, update: if isAdministrator() && request.auth.uid == userId && isValidImage();
+      allow delete: if isAdministrator() && request.auth.uid == userId;
+    }
+
+    match /documents/{documentId}/signatures/{userId}/{fileName} {
+      allow read: if isAdministrator();
+      allow create, update: if isAdministrator() && request.auth.uid == userId && isValidImage();
+      allow delete: if isAdministrator() && request.auth.uid == userId;
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

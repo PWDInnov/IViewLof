@@ -3,6 +3,7 @@
 import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app'
 import { getAuth, type Auth } from 'firebase/auth'
 import { getFirestore, type Firestore } from 'firebase/firestore'
+import { getStorage, type FirebaseStorage } from 'firebase/storage'
 
 const firebaseConfig = (apiKey: string) => ({
   apiKey,
@@ -14,13 +15,13 @@ const firebaseConfig = (apiKey: string) => ({
   measurementId: 'G-YZN6ZLWSK8',
 })
 
-let cachedServices: { app: FirebaseApp; auth: Auth; db: Firestore } | undefined
+let cachedServices: { app: FirebaseApp; auth: Auth; db: Firestore; storage: FirebaseStorage } | undefined
 
 export function getFirebaseServices(apiKey: string) {
   if (!apiKey) throw new Error('Firebase configuration is unavailable.')
   if (!cachedServices) {
     const app = getApps().length ? getApp() : initializeApp(firebaseConfig(apiKey))
-    cachedServices = { app, auth: getAuth(app), db: getFirestore(app) }
+    cachedServices = { app, auth: getAuth(app), db: getFirestore(app), storage: getStorage(app) }
   }
   return cachedServices
 }
