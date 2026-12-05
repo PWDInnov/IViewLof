@@ -249,6 +249,15 @@ export function useBusinessData() {
   return { ...state, error: state.error ?? streamError }
 }
 
+export function firebaseStorageErrorMessage(error: unknown) {
+  const code = typeof error === 'object' && error && 'code' in error ? String(error.code) : ''
+  if (code === 'storage/object-not-found') return 'The saved image is missing from Firebase Storage. Upload it again.'
+  if (code === 'storage/unauthorized') return 'Firebase Storage rules denied this request. Publish storage.rules and confirm the administrator profile is active.'
+  if (code === 'storage/bucket-not-found' || code === 'storage/no-default-bucket') return 'The Firebase Storage bucket is unavailable. Enable Storage for this project and verify its bucket configuration.'
+  if (code === 'storage/unknown') return 'Firebase Storage returned an unknown server error. Check the bucket and storage.rules, then try uploading again.'
+  return error instanceof Error ? error.message : 'Could not access Firebase Storage.'
+}
+
 export async function uploadPrivateImage(storage: FirebaseStorage, path: string, file: File, userId: string) {
   if (!['image/png', 'image/jpeg'].includes(file.type)) throw new Error('Choose a PNG or JPEG image.')
   if (file.size > 2 * 1024 * 1024) throw new Error('Image files must be 2 MB or smaller.')
@@ -256,23 +265,31 @@ export async function uploadPrivateImage(storage: FirebaseStorage, path: string,
   return path
 }
 
-export function useStorageImage(path: string | undefined) {
+type StorageImageData = { resource: Blob | string; usedFallback: boolean; originalError?: unknown }
+
+export function useStorageImage(path: string | undefined, fallbackPath?: string) {
   const { storage } = useRequiredFirebaseServices()
-  const asset = useSWR<Blob | string>(path ? `firebase-storage-image:${path}` : null, async () => {
-    if (path?.startsWith('/')) return path
-    const bytes = await getBytes(storageRef(storage, path!), 2 * 1024 * 1024)
-    const contentType = path?.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg'
-    return new Blob([bytes], { type: contentType })
+  const asset = useSWR<StorageImageData>(path ? `firebase-storage-image:${path}` : null, async () => {
+    if (path?.startsWith('/')) return { resource: path, usedFallback: false }
+    try {
+      const bytes = await getBytes(storageRef(storage, path!), 2 * 1024 * 1024)
+      const contentType = path?.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg'
+      return { resource: new Blob([bytes], { type: contentType }), usedFallback: false }
+    } catch (error) {
+      if (fallbackPath) return { resource: fallbackPath, usedFallback: true, originalError: error }
+      throw error
+    }
   }, { revalidateOnFocus: false, revalidateOnReconnect: false })
   const [url, setUrl] = useState<string>()
   useEffect(() => {
-    if (typeof asset.data === 'string') { setUrl(asset.data); return }
-    if (!asset.data) { setUrl(undefined); return }
-    const objectUrl = URL.createObjectURL(asset.data)
+    const resource = asset.data?.resource
+    if (typeof resource === 'string') { setUrl(resource); return }
+    if (!resource) { setUrl(undefined); return }
+    const objectUrl = URL.createObjectURL(resource)
     setUrl(objectUrl)
     return () => URL.revokeObjectURL(objectUrl)
   }, [asset.data])
-  return { url, error: asset.error, isLoading: asset.isLoading }
+  return { url, error: asset.error ?? asset.data?.originalError, isLoading: asset.isLoading, usedFallback: asset.data?.usedFallback ?? false }
 }
 
 export class DuplicateCustomerError extends Error {

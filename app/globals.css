@@ -268,6 +268,7 @@ button { color: inherit; cursor: pointer; }
 .toggle-row { display: flex; align-items: center; gap: 9px; margin: 4px 0 12px; font-weight: 600; }
 .toggle-row input { accent-color: var(--navy); width: 16px; height: 16px; }
 .local-note { margin: 14px 0 0; padding: 9px 11px; border-radius: 7px; background: var(--surface); color: var(--muted-ink); font-size: 11px; }
+.storage-warning { margin: 4px 0; color: var(--navy); font-size: 10px; line-height: 1.4; }
 .modal-footer { display: flex; justify-content: flex-end; gap: 8px; padding: 13px 20px; border-top: 1px solid var(--line); }
 .customer-directory-list { display: flex; flex-direction: column; gap: 6px; overflow: auto; padding: 14px 20px; }
 .customer-directory-list > button { display: flex; align-items: center; gap: 11px; width: 100%; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--white); text-align: left; }
