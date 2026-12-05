@@ -297,55 +297,76 @@ export function BusinessManager() {
       const logo = new Image()
       logo.src = '/company-logo.jpg'
       await logo.decode()
-      pdf.addImage(logo, 'JPEG', 15, 10, 48, 21)
+      pdf.addImage(logo, 'JPEG', 15, 10, 180, 77)
     } catch { /* Continue with the document if the optional logo asset cannot be decoded. */ }
-    pdf.setFont('helvetica', 'bold'); pdf.setFontSize(15); pdf.setTextColor(navy)
-    pdf.text(documentCompany.businessName.toUpperCase(), 69, 19, { maxWidth: 125 })
-    pdf.setFontSize(9); pdf.setTextColor(70)
-    pdf.text([documentCompany.address || 'Business address not set', documentCompany.phone || 'Telephone not set', documentCompany.email || 'Email not set', documentCompany.registration ? `Registration: ${documentCompany.registration}` : '', documentCompany.vatRegistered && documentCompany.vatNumber ? `VAT No: ${documentCompany.vatNumber}` : ''].filter(Boolean), 69, 25)
-    pdf.setFillColor(gold); pdf.rect(15, 52, 180, 11, 'F'); pdf.setTextColor(255); pdf.setFontSize(16)
-    pdf.text(current.kind.toUpperCase(), 19, 60)
-    pdf.setTextColor(30); pdf.setFontSize(10); pdf.setFont('helvetica', 'bold')
-    pdf.text(`${current.kind} No:`, 15, 73); pdf.setFont('helvetica', 'normal'); pdf.text(current.number, 46, 73)
-    pdf.setFont('helvetica', 'bold'); pdf.text('Date:', 15, 80); pdf.setFont('helvetica', 'normal'); pdf.text(dateLabel(current.date), 46, 80)
-    pdf.setFont('helvetica', 'bold'); pdf.text(current.kind === 'Quotation' ? 'Valid until:' : current.kind === 'Invoice' ? 'Due date:' : 'Related invoice:', 15, 87)
-    pdf.setFont('helvetica', 'normal'); pdf.text(current.kind === 'Quotation' ? dateLabel(current.dueDate) : current.kind === 'Invoice' ? dateLabel(current.dueDate) : relatedInvoiceLabel, 46, 87)
-    pdf.setFont('helvetica', 'bold'); pdf.text('BILL TO', 115, 73); pdf.setFont('helvetica', 'normal')
-    pdf.text([current.customer.name || 'Customer name', current.customer.company, current.customer.address, current.customer.email].filter(Boolean), 115, 79)
-    let y = 111
-    pdf.setFillColor(navy); pdf.rect(15, y, 180, 10, 'F'); pdf.setTextColor(255); pdf.setFont('helvetica', 'bold'); pdf.text('DESCRIPTION', 19, y + 7); pdf.text('QTY', 130, y + 7); pdf.text('UNIT PRICE', 147, y + 7); pdf.text('AMOUNT', 177, y + 7)
+    pdf.setFont('helvetica', 'normal'); pdf.setFontSize(8); pdf.setTextColor(70)
+    pdf.text([documentCompany.phone, documentCompany.email, documentCompany.address, documentCompany.registration ? `Registration: ${documentCompany.registration}` : '', documentCompany.vatRegistered && documentCompany.vatNumber ? `VAT No: ${documentCompany.vatNumber}` : ''].filter(Boolean).join('  |  '), 15, 93, { maxWidth: 180 })
+    pdf.setDrawColor(gold); pdf.setLineWidth(.8); pdf.line(15, 101, 195, 101)
+    pdf.setFillColor(247, 247, 245); pdf.setDrawColor(220); pdf.roundedRect(15, 108, 86, 30, 2, 2, 'FD'); pdf.roundedRect(109, 108, 86, 30, 2, 2, 'FD')
+    pdf.setTextColor(navy); pdf.setFont('helvetica', 'bold'); pdf.setFontSize(8); pdf.text('BILL TO', 20, 114)
+    pdf.setTextColor(35); pdf.setFont('helvetica', 'normal'); pdf.setFontSize(8)
+    pdf.text([current.customer.company || current.customer.name || 'Customer / Company', current.customer.name && current.customer.company ? current.customer.name : '', current.customer.address, current.customer.email].filter(Boolean), 20, 120, { maxWidth: 76 })
+    pdf.setTextColor(navy); pdf.setFont('helvetica', 'bold'); pdf.setFontSize(8); pdf.text(`${current.kind.toUpperCase()} DETAILS`, 114, 114)
+    pdf.setTextColor(35); pdf.setFont('helvetica', 'normal'); pdf.setFontSize(8)
+    pdf.text(`${current.kind} No:`, 114, 121); pdf.setFont('helvetica', 'bold'); pdf.text(current.number, 153, 121)
+    pdf.setFont('helvetica', 'normal'); pdf.text(`Date: ${dateLabel(current.date)}`, 114, 128)
+    pdf.text(`${current.kind === 'Quotation' ? 'Valid Until' : current.kind === 'Invoice' ? 'Due Date' : 'Invoice'}: ${current.kind === 'Receipt' ? relatedInvoiceLabel : dateLabel(current.dueDate)}`, 114, 135)
+    let y = 146
+    pdf.setFillColor(navy); pdf.rect(15, y, 180, 10, 'F'); pdf.setTextColor(255); pdf.setFont('helvetica', 'bold'); pdf.text('ITEM', 19, y + 7); pdf.text('DESCRIPTION', 34, y + 7); pdf.text('QTY', 123, y + 7); pdf.text('UNIT PRICE', 145, y + 7); pdf.text('NET PRICE', 177, y + 7)
     y += 10; pdf.setTextColor(35); pdf.setFont('helvetica', 'normal')
-    current.items.filter(item => item.description).forEach(item => { if (y > 245) { pdf.addPage(); y = 20 }; const amount = lineNet(item); pdf.text(item.description.slice(0, 58), 19, y + 7); pdf.text(String(item.quantity), 130, y + 7); pdf.text(money(item.unitPrice), 147, y + 7); pdf.text(money(amount), 177, y + 7); pdf.setDrawColor(220); pdf.line(15, y + 10, 195, y + 10); y += 12 })
-    y += 8; pdf.setFont('helvetica', 'bold'); pdf.text(`Subtotal: ${money(totals.subtotal)}`, 140, y, { align: 'right' }); y += 7
-    if (current.vatRegistered) { pdf.text(`VAT (${current.vatRate}%): ${money(totals.vat)}`, 140, y, { align: 'right' }); y += 7 }
-    pdf.setFillColor(navy); pdf.rect(122, y, 73, 12, 'F'); pdf.setTextColor(255); pdf.setFontSize(12); pdf.text(`TOTAL  ${money(totals.total)}`, 158, y + 8, { align: 'center' }); y += 23
-    pdf.setTextColor(35); pdf.setFontSize(10); pdf.setFont('helvetica', 'bold'); pdf.text('PAYMENT & NOTES', 15, y); pdf.setFont('helvetica', 'normal'); y += 7
-    pdf.text([documentCompany.bank ? `Bank: ${documentCompany.bank}` : '', documentCompany.accountName ? `Account name: ${documentCompany.accountName}` : '', documentCompany.accountNumber ? `Account number: ${documentCompany.accountNumber}` : '', documentCompany.branch ? `Branch: ${documentCompany.branch}` : '', documentCompany.branchCode ? `Branch code: ${documentCompany.branchCode}` : '', documentCompany.swift ? `SWIFT: ${documentCompany.swift}` : '', current.kind === 'Receipt' ? `Payment method: ${current.paymentMethod || 'Not selected'}` : '', current.notes || documentCompany.paymentTerms].filter(Boolean), 15, y)
-    if (current.kind === 'Quotation') {
-      y += 23
-      if (y > 260) { pdf.addPage(); y = 25 }
-      pdf.setFont('helvetica', 'bold'); pdf.text('CUSTOMER ACCEPTANCE', 15, y)
-      pdf.setFont('helvetica', 'normal'); pdf.text('I accept this quotation and the terms above.', 15, y + 7)
-      pdf.text('Signature: ______________________________     Date: ______________', 15, y + 16)
+    current.items.filter(item => item.description).forEach((item, index) => { if (y > 245) { pdf.addPage(); y = 20 }; pdf.text(String(index + 1), 19, y + 7); pdf.text(item.description.slice(0, 42), 34, y + 7); pdf.text(String(item.quantity), 123, y + 7); pdf.text(money(item.unitPrice), 145, y + 7); pdf.text(money(lineNet(item)), 177, y + 7); pdf.setDrawColor(220); pdf.line(15, y + 10, 195, y + 10); y += 12 })
+    y += 8; pdf.setFont('helvetica', 'bold'); pdf.setTextColor(70); pdf.setFontSize(9); pdf.text(`SUB TOTAL: ${money(totals.subtotal)}`, 195, y, { align: 'right' }); y += 7
+    if (current.vatRegistered) { pdf.text(`VAT (${current.vatRate}%): ${money(totals.vat)}`, 195, y, { align: 'right' }); y += 7 }
+    pdf.setFillColor(navy); pdf.roundedRect(122, y, 73, 12, 2, 2, 'F'); pdf.setTextColor(255); pdf.setFontSize(11); pdf.text(`GRAND TOTAL: ${money(totals.total)}`, 158, y + 8, { align: 'center' }); y += 18
+    if (current.kind === 'Invoice') {
+      pdf.setTextColor(70); pdf.setFont('helvetica', 'normal'); pdf.setFontSize(8)
+      pdf.text(`Amount paid: ${money(current.amountPaid)}`, 195, y, { align: 'right' }); y += 5
+      pdf.text(`Balance due: ${money(Math.max(0, totals.total - current.amountPaid))}`, 195, y, { align: 'right' }); y += 7
     }
-    y += current.kind === 'Quotation' ? 32 : 16
-    if (y > 248) { pdf.addPage(); y = 25 }
-    pdf.setTextColor(35); pdf.setFont('helvetica', 'bold'); pdf.setFontSize(9); pdf.text('AUTHORIZED SIGNATURE', 15, y)
-    const signatureY = y + 4
+    let detailsY = y + 2
+    if (detailsY > 220) { pdf.addPage(); detailsY = 28 }
+    pdf.setDrawColor(215); pdf.setFillColor(255, 255, 255); pdf.roundedRect(15, detailsY, 86, 48, 2, 2, 'FD'); pdf.roundedRect(109, detailsY, 86, 48, 2, 2, 'FD')
+    pdf.setFont('helvetica', 'bold'); pdf.setTextColor(45); pdf.setFontSize(8); pdf.text('BANK DETAILS', 19, detailsY + 7)
+    pdf.setFont('helvetica', 'normal'); pdf.setTextColor(90); pdf.setFontSize(7)
+    const bankLines = [
+      documentCompany.accountName ? `Account Name: ${documentCompany.accountName}` : '',
+      documentCompany.bank ? `Bank: ${documentCompany.bank}` : '',
+      documentCompany.accountNumber ? `Account No: ${documentCompany.accountNumber}` : '',
+      documentCompany.branch ? `Branch Name: ${documentCompany.branch}` : '',
+      documentCompany.branchCode ? `Branch Code: ${documentCompany.branchCode}` : '',
+      documentCompany.swift ? `SWIFT: ${documentCompany.swift}` : '',
+    ].filter(Boolean)
+    pdf.text(bankLines.length ? bankLines : ['Bank details not set'], 19, detailsY + 13, { maxWidth: 78 })
+    pdf.setFont('helvetica', 'bold'); pdf.setTextColor(45); pdf.setFontSize(8); pdf.text('SIGNATURE & COMPANY STAMP', 113, detailsY + 7)
+    const signatureY = detailsY + 11
     if (pdfSignature) {
       const dimensions = pdf.getImageProperties(pdfSignature)
-      const scale = Math.min(55 / dimensions.width, 16 / dimensions.height, 1)
-      pdf.addImage(pdfSignature, storageImageFormat(current.signatureStoragePath), 15, signatureY, dimensions.width * scale, dimensions.height * scale)
+      const scale = Math.min(48 / dimensions.width, 18 / dimensions.height, 1)
+      pdf.addImage(pdfSignature, storageImageFormat(current.signatureStoragePath), 113, signatureY, dimensions.width * scale, dimensions.height * scale)
+    } else {
+      pdf.setFont('helvetica', 'normal'); pdf.setTextColor(145); pdf.setFontSize(7); pdf.text('Signature image or handwritten signature', 113, signatureY + 10)
     }
-    pdf.setDrawColor(180); pdf.line(15, signatureY + 19, 108, signatureY + 19)
-    pdf.setFont('helvetica', 'normal'); pdf.setFontSize(8); pdf.text(current.signatureName || 'Authorized representative', 15, signatureY + 24)
+    pdf.setDrawColor(180); pdf.line(113, signatureY + 19, 186, signatureY + 19)
+    pdf.setFont('helvetica', 'normal'); pdf.setTextColor(70); pdf.setFontSize(7); pdf.text(current.signatureName || 'Authorized representative', 113, signatureY + 25)
+    pdf.text(`Date: ${dateLabel(current.date)}`, 113, signatureY + 32)
     if (pdfStamp) {
       const dimensions = pdf.getImageProperties(pdfStamp)
-      const scale = Math.min(31 / dimensions.width, 31 / dimensions.height, 1)
-      pdf.addImage(pdfStamp, storageImageFormat(documentCompany.stampStoragePath), 74, signatureY - 3, dimensions.width * scale, dimensions.height * scale)
+      const scale = Math.min(24 / dimensions.width, 24 / dimensions.height, 1)
+      pdf.addImage(pdfStamp, storageImageFormat(documentCompany.stampStoragePath), 159, signatureY - 2, dimensions.width * scale, dimensions.height * scale)
     } else {
-      pdf.setDrawColor(205); pdf.rect(75, signatureY - 2, 30, 28)
-      pdf.setFontSize(6); pdf.setTextColor(110); pdf.text('COMPANY STAMP', 90, signatureY + 13, { align: 'center' })
+      pdf.setDrawColor(gold); pdf.circle(171, signatureY + 10, 9); pdf.setFontSize(5); pdf.setTextColor(110); pdf.text('COMPANY STAMP', 171, signatureY + 11, { align: 'center' })
+    }
+    y = detailsY + 54
+    pdf.setFont('helvetica', 'bold'); pdf.setTextColor(45); pdf.setFontSize(8); pdf.text('NOTES & TERMS', 15, y); y += 5
+    pdf.setFont('helvetica', 'normal'); pdf.setTextColor(90); pdf.setFontSize(7)
+    const noteLines = pdf.splitTextToSize(current.notes || documentCompany.paymentTerms, 180)
+    if (y + noteLines.length * 4 > 275) { pdf.addPage(); y = 30 }
+    pdf.text(noteLines, 15, y); y += noteLines.length * 4 + 7
+    if (current.kind === 'Quotation') {
+      if (y + 23 > 275) { pdf.addPage(); y = 30 }
+      pdf.setFont('helvetica', 'bold'); pdf.setTextColor(45); pdf.setFontSize(8); pdf.text('CUSTOMER ACCEPTANCE', 15, y)
+      pdf.setFont('helvetica', 'normal'); pdf.text('I accept this quotation and the terms above.', 15, y + 7)
+      pdf.text('Signature: ______________________________     Date: ______________', 15, y + 16)
     }
     pdf.setDrawColor(gold); pdf.line(15, 282, 195, 282); pdf.setFontSize(8); pdf.text(documentCompany.businessName, 105, 288, { align: 'center' })
     pdf.save(`${current.number}.pdf`)
@@ -398,7 +419,7 @@ export function BusinessManager() {
 
       <section className={`panel preview-panel ${mobilePreview ? 'preview-expanded' : ''}`}>
         <div className="preview-heading"><h2><span className="eye-mark">◉</span> Live Preview – {current.kind}</h2><button className="preview-expand" onClick={() => setMobilePreview(!mobilePreview)} aria-label="Expand preview"><MoreHorizontal size={20}/></button></div>
-        <article className="paper-preview" id="document-preview"><div className="paper-top"><BrandLogo small/><div className="company-contact"><strong>{documentCompany.businessName}</strong><span>{documentCompany.phone || 'Telephone not set'}</span><span>{documentCompany.email || 'Email not set'}</span><span>{documentCompany.website || 'Website not set'}</span><span>{documentCompany.address || 'Business address not set'}</span></div></div><div className="paper-title-row"><h3>{current.kind.toUpperCase()}</h3><div className="paper-meta"><span><b>{current.kind} No:</b> {current.number || 'Assigned on save'}</span><span><b>Date:</b> {dateLabel(current.date)}</span>{current.kind !== 'Receipt' && <span><b>{current.kind === 'Quotation' ? 'Valid Until' : 'Due Date'}:</b> {dateLabel(current.dueDate)}</span>}</div></div><div className="bill-to"><strong>Bill To:</strong><b>{current.customer.company || current.customer.name || 'Customer / Company'}</b><span>{current.customer.name && current.customer.company ? current.customer.name : ''}</span><span>{current.customer.address || 'Customer address'}</span><span>{current.customer.email || 'Customer email'}</span><span>{current.customer.phone || 'Customer phone'}</span>{current.kind === 'Receipt' && <span>Related invoice: {relatedInvoiceLabel}</span>}</div><table className="paper-table"><thead><tr><th>#</th><th>Description</th><th>Qty</th><th>Unit price</th><th>Amount</th></tr></thead><tbody>{current.items.map((item, i) => <tr key={item.id}><td>{i + 1}</td><td>{item.description || 'Service description'}</td><td>{item.quantity}</td><td>{money(item.unitPrice)}</td><td>{money(lineNet(item))}</td></tr>)}</tbody></table><div className="paper-total"><div><span>Subtotal</span><b>{money(totals.subtotal)}</b></div>{current.vatRegistered && <div><span>VAT ({current.vatRate}%)</span><b>{money(totals.vat)}</b></div>}<div className="paper-grand"><span>Grand Total</span><b>{money(totals.total)}</b></div>{current.kind === 'Invoice' && <div><span>Amount paid</span><b>{money(current.amountPaid)}</b></div>}</div><div className="paper-bottom"><section><b>Payment Instructions</b><span>{documentCompany.accountName || 'Account name not set'}</span><span>{documentCompany.bank || 'Bank details not set'}</span><span>{documentCompany.accountNumber || 'Add banking details in Settings'}</span><span>Payment method: Cash | Bank Transfer | Card</span></section><section><b>Notes &amp; Terms</b><span>{current.notes || documentCompany.paymentTerms}</span></section></div><div className="signature-area"><strong>Authorized signature</strong><div className="signature-stage">{signatureImage.url ? <img className="signature-image" src={signatureImage.url} alt="Uploaded authorized signature"/> : <span className="signature-placeholder">Signature image or handwritten signature</span>}{stampImage.url ? <img className="company-stamp-image" src={stampImage.url} alt="Company stamp over the signature"/> : <span className="company-stamp-placeholder">Company stamp</span>}</div><span className="signature-name-preview">{current.signatureName || 'Authorized representative'}</span></div>{current.kind === 'Quotation' && <div className="acceptance-box"><b>Customer acceptance</b><span>I accept this quotation and the terms above.</span><span>Signature: _________________________________ &nbsp; Date: ______________</span></div>}<footer className="paper-footer">Thank you for your business · {settings.businessName}</footer></article>
+        <article className="paper-preview" id="document-preview"><div className="paper-brand-banner"><div className="brand-crop paper-brand-large" role="img" aria-label="Independence View Loft Tours and Shuttle logo"><img src="/company-logo.jpg" alt="" /></div><div className="paper-company-strip"><strong>{documentCompany.businessName}</strong><span>{documentCompany.phone || 'Telephone not set'}</span><span>{documentCompany.email || 'Email not set'}</span><span>{documentCompany.address || 'Business address not set'}</span></div></div><div className="paper-parties"><div className="bill-to"><strong>BILL TO</strong><b>{current.customer.company || current.customer.name || 'Customer / Company'}</b><span>{current.customer.name && current.customer.company ? current.customer.name : ''}</span><span>{current.customer.address || 'Customer address'}</span><span>{current.customer.email || 'Customer email'}</span><span>{current.customer.phone || 'Customer phone'}</span>{current.kind === 'Receipt' && <span>Related invoice: {relatedInvoiceLabel}</span>}</div><div className="paper-title-row"><h3>{current.kind.toUpperCase()}</h3><div className="paper-meta"><span><b>{current.kind} No:</b> {current.number || 'Assigned on save'}</span><span><b>Date:</b> {dateLabel(current.date)}</span>{current.kind !== 'Receipt' && <span><b>{current.kind === 'Quotation' ? 'Valid Until' : 'Due Date'}:</b> {dateLabel(current.dueDate)}</span>}</div></div></div><table className="paper-table"><thead><tr><th>#</th><th>Description</th><th>Qty</th><th>Unit price</th><th>Amount</th></tr></thead><tbody>{current.items.map((item, i) => <tr key={item.id}><td>{i + 1}</td><td>{item.description || 'Service description'}</td><td>{item.quantity}</td><td>{money(item.unitPrice)}</td><td>{money(lineNet(item))}</td></tr>)}</tbody></table><div className="paper-total"><div><span>Subtotal</span><b>{money(totals.subtotal)}</b></div>{current.vatRegistered && <div><span>VAT ({current.vatRate}%)</span><b>{money(totals.vat)}</b></div>}<div className="paper-grand"><span>Grand Total</span><b>{money(totals.total)}</b></div>{current.kind === 'Invoice' && <div><span>Amount paid</span><b>{money(current.amountPaid)}</b></div>}</div><div className="paper-bottom"><section className="paper-bank-details"><b>BANK DETAILS</b><span>Account Name: {documentCompany.accountName || 'Not set'}</span><span>Bank: {documentCompany.bank || 'Not set'}</span><span>Account No: {documentCompany.accountNumber || 'Not set'}</span><span>Branch: {documentCompany.branch || 'Not set'}</span><span>Branch Code: {documentCompany.branchCode || 'Not set'}</span><span>SWIFT: {documentCompany.swift || 'Not set'}</span>{current.kind === 'Receipt' && <span>Payment Method: {current.paymentMethod || 'Not set'}</span>}</section><section className="paper-signature-card"><b>SIGNATURE &amp; COMPANY STAMP</b><div className="signature-stage">{signatureImage.url ? <img className="signature-image" src={signatureImage.url} alt="Uploaded authorized signature"/> : <span className="signature-placeholder">Signature image or handwritten signature</span>}{stampImage.url ? <img className="company-stamp-image" src={stampImage.url} alt="Company stamp over the signature"/> : <span className="company-stamp-placeholder">Company stamp</span>}</div><span className="signature-name-preview">Signature: {current.signatureName || 'Authorized representative'}</span><span>Date: {dateLabel(current.date)}</span></section></div><section className="paper-notes"><b>Notes &amp; Terms</b><span>{current.notes || documentCompany.paymentTerms}</span></section>{current.kind === 'Quotation' && <div className="acceptance-box"><b>Customer acceptance</b><span>I accept this quotation and the terms above.</span><span>Signature: _________________________________ &nbsp; Date: ______________</span></div>}<footer className="paper-footer">Thank you for your business · {settings.businessName}</footer></article>
         <div className="preview-actions">{current.kind !== 'Receipt' && <><button className="primary-action" onClick={() => saveDoc(false)} disabled={saving || currentLocked}><FileText size={15}/> Save Draft</button><button className="gold-action" onClick={() => saveDoc(true)} disabled={saving || currentLocked}><Check size={15}/> Save &amp; Issue</button></>}<button className="action-outline" onClick={downloadPdf}><Download size={15}/> PDF</button><button className="action-outline print-action" onClick={() => window.print()}><Printer size={15}/> Print</button><button className="action-outline share-action" onClick={sharePdf}><Share2 size={15}/> Share</button><button className="action-outline" onClick={clearForm}><Trash2 size={15}/> Clear</button></div>
       </section>
     </section>

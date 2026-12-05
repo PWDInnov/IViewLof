@@ -181,15 +181,18 @@ button { color: inherit; cursor: pointer; }
 .eye-mark { color: var(--gold); font-size: 18px; margin-right: 7px; }
 .preview-expand { display: none; border: 0; background: transparent; }
 .paper-preview { display: flex; flex-direction: column; flex: 1; min-height: 490px; padding: 12px 14px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--white); box-shadow: 0 2px 8px rgb(16 42 76 / 7%); color: #171717; font-family: Arial, sans-serif; }
-.paper-top { display: flex; align-items: center; justify-content: space-between; gap: 9px; padding-bottom: 9px; border-bottom: 2px solid var(--gold); }
-.company-contact { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 9px; line-height: 1.3; }
-.company-contact strong { max-width: 220px; font-size: 10px; }
-.paper-title-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin: 9px 0 6px; }
-.paper-title-row h3 { min-width: 115px; margin: 0; padding: 4px 11px; color: var(--white); background: var(--navy); font-size: 18px; }
-.paper-meta { display: flex; flex-direction: column; gap: 1px; padding: 5px 8px; border-radius: 6px; background: #fff8e7; font-size: 9px; }
-.paper-meta span { white-space: nowrap; }
-.bill-to { display: flex; flex-direction: column; gap: 1px; min-height: 69px; margin: 0 0 7px; font-size: 9px; line-height: 1.3; }
-.bill-to strong { font-size: 10px; }
+.paper-brand-banner { display: flex; flex-direction: column; gap: 6px; padding-bottom: 8px; border-bottom: 2px solid var(--gold); }
+.paper-brand-large { width: 100%; height: auto; aspect-ratio: 1772 / 760; flex: 0 0 auto; background: var(--white); }
+.paper-company-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 12px; color: var(--ink); font-size: 8px; }
+.paper-company-strip strong { flex: 0 0 100%; color: var(--navy); font-size: 10px; }
+.paper-parties { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin: 9px 0 7px; }
+.paper-title-row { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 5px; min-width: 0; margin: 0; padding: 8px; border-radius: 6px; background: var(--surface); }
+.paper-title-row h3 { min-width: 0; margin: 0; padding: 0; color: var(--navy); background: transparent; font-size: 9px; letter-spacing: .06em; }
+.paper-meta { display: flex; flex-direction: column; gap: 3px; width: 100%; padding: 0; background: transparent; font-size: 9px; }
+.paper-meta span { display: flex; justify-content: space-between; gap: 7px; white-space: nowrap; }
+.bill-to { display: flex; flex-direction: column; gap: 2px; min-width: 0; min-height: 72px; margin: 0; padding: 8px; border-radius: 6px; background: var(--surface); font-size: 9px; line-height: 1.3; }
+.bill-to > strong { color: var(--muted-ink); font-size: 8px; letter-spacing: .06em; }
+.bill-to > b { font-size: 10px; }
 .paper-table { width: 100%; border-collapse: collapse; font-size: 9px; }
 .paper-table th { padding: 5px 4px; color: var(--white); background: var(--navy); text-align: left; white-space: nowrap; font-size: 8px; }
 .paper-table th:first-child { border-radius: 4px 0 0 0; }
@@ -200,17 +203,18 @@ button { color: inherit; cursor: pointer; }
 .paper-total { display: flex; flex-direction: column; align-self: flex-end; width: min(235px, 62%); gap: 3px; margin: 7px 0 8px; font-size: 10px; }
 .paper-total > div { display: flex; justify-content: space-between; gap: 8px; }
 .paper-grand { padding: 4px 8px; border-radius: 5px; color: var(--white); background: var(--gold); font-size: 12px; font-weight: 700; }
-.paper-bottom { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: auto; }
-.paper-bottom section { display: flex; flex-direction: column; gap: 2px; min-height: 68px; padding: 7px; border-radius: 6px; background: var(--surface); font-size: 8px; line-height: 1.25; overflow-wrap: anywhere; }
-.paper-bottom section b { margin-bottom: 1px; font-size: 9px; }
-.signature-area { display: flex; flex-direction: column; gap: 3px; margin-top: 8px; color: var(--ink); font-size: 8px; }
-.signature-area > strong { font-size: 9px; }
-.signature-stage { position: relative; display: flex; align-items: center; width: 100%; height: 38px; border-bottom: 1px solid var(--line); }
-.signature-image { max-width: 150px; max-height: 34px; object-fit: contain; }
+.paper-bottom { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin-top: 9px; }
+.paper-bottom section { display: flex; flex-direction: column; gap: 3px; min-height: 116px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--white); font-size: 8px; line-height: 1.3; overflow-wrap: anywhere; }
+.paper-bottom section b { margin-bottom: 2px; color: var(--ink); font-size: 9px; }
+.paper-signature-card .signature-stage { height: 59px; margin-top: 3px; }
+.signature-stage { position: relative; display: flex; align-items: center; width: 100%; height: 48px; border-bottom: 1px solid var(--line); }
+.signature-image { max-width: 150px; max-height: 42px; object-fit: contain; }
 .signature-placeholder { color: var(--muted-ink); font-style: italic; }
-.company-stamp-image { position: absolute; left: 36%; top: -11px; width: 52px; height: 52px; object-fit: contain; opacity: .82; mix-blend-mode: multiply; }
-.company-stamp-placeholder { position: absolute; left: 38%; top: 0; display: grid; place-items: center; width: 48px; height: 34px; border: 1px dashed var(--line); border-radius: 50%; color: var(--muted-ink); text-align: center; font-size: 5px; }
-.signature-name-preview { color: var(--muted-ink); }
+.company-stamp-image { position: absolute; left: 38%; top: -9px; width: 54px; height: 54px; object-fit: contain; opacity: .82; mix-blend-mode: multiply; }
+.company-stamp-placeholder { position: absolute; left: 39%; top: 0; display: grid; place-items: center; width: 50px; height: 48px; border: 1px dashed var(--line); border-radius: 50%; color: var(--muted-ink); text-align: center; font-size: 6px; }
+.signature-name-preview { color: var(--ink); font-weight: 600; }
+.paper-notes { display: flex; flex-direction: column; gap: 4px; margin-top: 10px; padding-top: 6px; border-top: 1px solid var(--line); color: var(--muted-ink); font-size: 8px; line-height: 1.35; }
+.paper-notes b { color: var(--ink); font-size: 9px; text-decoration: underline; text-underline-offset: 2px; }
 .signature-editor { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; margin: 10px 4px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); }
 .signature-file-field input[type='file'], .stamp-upload-field input[type='file'] { height: auto; min-height: 34px; padding: 5px; font-size: 10px; }
 .stamp-settings-preview { display: flex; align-items: center; gap: 12px; margin: 0 0 14px; padding: 10px; border: 1px solid var(--line); border-radius: 8px; }
