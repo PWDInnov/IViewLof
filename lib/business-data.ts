@@ -93,6 +93,7 @@ const companySnapshot = (settings: SettingsData) => ({
   invoiceSequence: settings.invoiceSequence,
   quotationSequence: settings.quotationSequence,
   receiptSequence: settings.receiptSequence,
+  stampStoragePath: settings.stampStoragePath,
 })
 const mapCustomer = (id: string, data: DocumentData): Customer => ({
   id,
@@ -139,6 +140,7 @@ const mapSettings = (data: DocumentData): SettingsData => ({
   invoiceSequence: Number(data.invoiceSequence ?? 1),
   quotationSequence: Number(data.quotationSequence ?? 1),
   receiptSequence: Number(data.receiptSequence ?? 1),
+  stampStoragePath: String(data.stampStoragePath ?? '/company-stamp.png'),
 })
 const mapPayment = (id: string, data: DocumentData): PaymentRecord => ({
   id,
@@ -241,6 +243,8 @@ async function mapDocument(db: Firestore, id: string, data: DocumentData): Promi
     paymentId: typeof data.paymentId === 'string' ? data.paymentId : kind === 'Receipt' ? id : undefined,
     originalQuotationId: typeof data.originalQuotationId === 'string' ? data.originalQuotationId : undefined,
     companySnapshot: companyData ? mapSettings(companyData) : undefined,
+    signatureName: typeof data.signatureName === 'string' ? data.signatureName : '',
+    signatureStoragePath: typeof data.signatureStoragePath === 'string' ? data.signatureStoragePath : undefined,
     vatRegistered,
     vatRate,
     vatInclusive,
@@ -316,6 +320,95 @@ export function useBusinessData() {
   return { ...state, error: state.error ?? streamError }
 }
 
+const SAFE_LOCAL_ASSET_PATTERN = /^\/[a-zA-Z0-9/_\-.]+$/
+
+export function resolveExternalImageUrl(rawValue: string | undefined): { url?: string; error?: string } {
+  const trimmed = (rawValue ?? '').trim()
+  if (!trimmed) return { url: undefined }
+
+  if (trimmed.startsWith('/')) {
+    if (trimmed.startsWith('//') || trimmed.includes('..') || !SAFE_LOCAL_ASSET_PATTERN.test(trimmed)) {
+      return { error: 'Enter a valid HTTPS image link (for example from Dropbox or Google Drive).' }
+    }
+    return { url: trimmed }
+  }
+
+  let parsed: URL
+  try {
+    parsed = new URL(trimmed)
+  } catch {
+    return { error: 'Enter a valid HTTPS image link (for example from Dropbox or Google Drive).' }
+  }
+
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    return { error: 'Only secure HTTPS image links are supported.' }
+  }
+
+  const host = parsed.hostname.toLowerCase()
+
+  if (host === 'dropbox.com' || host === 'www.dropbox.com') {
+    parsed.hostname = 'dl.dropboxusercontent.com'
+    parsed.searchParams.delete('dl')
+    parsed.searchParams.set('raw', '1')
+    return { url: parsed.toString() }
+  }
+
+  if (host === 'dl.dropboxusercontent.com') {
+    if (parsed.searchParams.get('dl') === '1') {
+      parsed.searchParams.delete('dl')
+      parsed.searchParams.set('raw', '1')
+    }
+    return { url: parsed.toString() }
+  }
+
+  if (host === 'drive.google.com') {
+    const fileMatch = parsed.pathname.match(/\/file\/d\/([a-zA-Z0-9_-]+)/)
+    const idParam = parsed.searchParams.get('id')
+    const fileId = fileMatch?.[1] ?? (idParam && /^[a-zA-Z0-9_-]+$/.test(idParam) ? idParam : undefined)
+    if (fileId) {
+      return { url: `https://lh3.googleusercontent.com/d/${fileId}` }
+    }
+  }
+
+  if (host === 'github.com') {
+    const blobMatch = parsed.pathname.match(/^\/([^/]+)\/([^/]+)\/blob\/(.+)$/)
+    if (blobMatch) {
+      return { url: `https://raw.githubusercontent.com/${blobMatch[1]}/${blobMatch[2]}/${blobMatch[3]}` }
+    }
+  }
+
+  return { url: parsed.toString() }
+}
+
+export function useImageLink(source: string | undefined, fallbackPath?: string) {
+  const resolved = resolveExternalImageUrl(source)
+  const [failedUrl, setFailedUrl] = useState<string | null>(null)
+
+  const trimmedSource = (source ?? '').trim()
+  const hasInvalidSource = Boolean(trimmedSource && resolved.error)
+  const didFailLoad = Boolean(resolved.url && failedUrl === resolved.url)
+
+  const shouldFallback = Boolean(fallbackPath && (hasInvalidSource || didFailLoad))
+  const url = shouldFallback ? fallbackPath : didFailLoad ? undefined : resolved.url
+  const error = hasInvalidSource
+    ? resolved.error
+    : didFailLoad
+      ? 'Could not load this image link. Confirm the link is publicly shared and points to a PNG or JPEG image.'
+      : undefined
+
+  return {
+    url,
+    error,
+    usedFallback: shouldFallback,
+    onError: () => {
+      if (resolved.url) setFailedUrl(resolved.url)
+    },
+    onLoad: () => {
+      if (failedUrl) setFailedUrl(null)
+    },
+  }
+}
+
 export class DuplicateCustomerError extends Error {
   constructor(readonly duplicate: Customer) { super('A customer with a similar name already exists.') }
 }
@@ -350,10 +443,13 @@ export async function saveCustomer(db: Firestore, customer: Customer, userId: st
 
 export async function saveCompanySettings(db: Firestore, settings: SettingsData, userId: string) {
   if (!Number.isFinite(settings.vatRate) || settings.vatRate < 0 || settings.vatRate > 100) throw new Error('VAT rate must be between 0 and 100 percent.')
+  const stampCheck = resolveExternalImageUrl(settings.stampStoragePath)
+  if (settings.stampStoragePath.trim() && stampCheck.error) throw new Error(stampCheck.error)
+  const sanitizedSettings: SettingsData = { ...settings, stampStoragePath: settings.stampStoragePath.trim() }
   const ref = doc(db, 'company_settings', 'main')
   await runTransaction(db, async transaction => {
     const existing = await transaction.get(ref)
-    transaction.set(ref, { ...companySnapshot(settings), logoAssetReference: '/company-logo.jpg', updatedAt: serverTimestamp(), createdBy: existing.data()?.createdBy ?? userId }, { merge: true })
+    transaction.set(ref, { ...companySnapshot(sanitizedSettings), logoAssetReference: '/company-logo.jpg', updatedAt: serverTimestamp(), createdBy: existing.data()?.createdBy ?? userId }, { merge: true })
     const auditRef = doc(collection(db, 'audit_logs'))
     transaction.set(auditRef, { action: 'company_settings_updated', documentId: 'main', documentNumber: '', performedBy: userId, timestamp: serverTimestamp(), description: 'Updated company settings' })
   })
@@ -425,6 +521,11 @@ export async function saveDocument(db: Firestore, input: BusinessDoc, settings: 
   if (!input.customer.name.trim()) throw new Error('Add a customer name before saving.')
   validateLineItems(input.items)
   validateVatConfiguration(input.vatRegistered, input.vatRate)
+  const cleanSignatureLink = (input.signatureStoragePath ?? '').trim()
+  if (cleanSignatureLink) {
+    const signatureCheck = resolveExternalImageUrl(cleanSignatureLink)
+    if (signatureCheck.error) throw new Error(signatureCheck.error)
+  }
 
   const docRef = doc(db, 'documents', input.id)
   const sequenceRef = doc(db, 'document_sequences', input.kind.toLowerCase())
@@ -522,6 +623,8 @@ export async function saveDocument(db: Firestore, input: BusinessDoc, settings: 
       updatedAt: serverTimestamp(),
       issuedAt: issue ? existing?.issuedAt ?? serverTimestamp() : existing?.issuedAt ?? null,
       paymentMethod: input.paymentMethod ?? null,
+      signatureName: input.signatureName ?? '',
+      signatureStoragePath: cleanSignatureLink || null,
       vatRegistered: input.vatRegistered,
       vatRate: effectiveVatRate,
       vatCalculationMethod: input.vatInclusive ? 'inclusive' : 'exclusive',
@@ -563,10 +666,15 @@ export async function updateQuotationStatus(db: Firestore, quotationId: string, 
   })
 }
 
-export async function recordPayment(db: Firestore, input: { invoiceId: string; receiptId: string; amount: number; method: string; reference: string; date: string; description: string }, settings: SettingsData, userId: string) {
+export async function recordPayment(db: Firestore, input: { invoiceId: string; receiptId: string; amount: number; method: string; reference: string; date: string; description: string; signatureName?: string; signatureStoragePath?: string }, settings: SettingsData, userId: string) {
   if (!input.invoiceId) throw new Error('Select the invoice this payment is for.')
   if (!input.receiptId) throw new Error('Missing payment transaction identifier.')
   if (!Number.isFinite(input.amount) || toCents(input.amount) <= 0) throw new Error('Enter a payment amount greater than zero.')
+  const cleanSignatureLink = (input.signatureStoragePath ?? '').trim()
+  if (cleanSignatureLink) {
+    const signatureCheck = resolveExternalImageUrl(cleanSignatureLink)
+    if (signatureCheck.error) throw new Error(signatureCheck.error)
+  }
 
   const invoiceRef = doc(db, 'documents', input.invoiceId)
   const receiptRef = doc(db, 'documents', input.receiptId)
@@ -696,6 +804,8 @@ export async function recordPayment(db: Firestore, input: { invoiceId: string; r
       updatedAt: serverTimestamp(),
       issuedAt: serverTimestamp(),
       paymentMethod: method,
+      signatureName: input.signatureName ?? '',
+      signatureStoragePath: cleanSignatureLink || null,
       vatRegistered: false,
       vatRate: 0,
       vatCalculationMethod: 'exclusive',
@@ -751,6 +861,8 @@ export async function recordPayment(db: Firestore, input: { invoiceId: string; r
       paymentMethod: method,
       relatedInvoice: input.invoiceId,
       paymentId: input.receiptId,
+      signatureName: input.signatureName ?? '',
+      signatureStoragePath: cleanSignatureLink || undefined,
       companySnapshot: mapSettings((invoice.companySnapshot ?? companySnapshot(settings)) as DocumentData),
       vatRegistered: false,
       vatRate: 0,
