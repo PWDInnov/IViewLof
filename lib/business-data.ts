@@ -5,6 +5,7 @@ import {
   collection, doc, getDoc, getDocs, onSnapshot, query, runTransaction, serverTimestamp,
   where, type DocumentData, type Firestore,
 } from 'firebase/firestore'
+import { getBytes, ref as storageRef, uploadBytes, type FirebaseStorage } from 'firebase/storage'
 import useSWR from 'swr'
 import type { BusinessDoc, Customer, Item, ServiceRecord, SettingsData } from '@/components/business-manager'
 import { useRequiredFirebaseServices } from '@/lib/firebase-context'
@@ -75,6 +76,7 @@ const companySnapshot = (settings: SettingsData) => ({
   invoiceSequence: settings.invoiceSequence,
   quotationSequence: settings.quotationSequence,
   receiptSequence: settings.receiptSequence,
+  stampStoragePath: settings.stampStoragePath,
 })
 const mapCustomer = (id: string, data: DocumentData): Customer => ({
   id,
@@ -121,6 +123,7 @@ const mapSettings = (data: DocumentData): SettingsData => ({
   invoiceSequence: Number(data.invoiceSequence ?? 1),
   quotationSequence: Number(data.quotationSequence ?? 1),
   receiptSequence: Number(data.receiptSequence ?? 1),
+  stampStoragePath: String(data.stampStoragePath ?? '/company-stamp.png'),
 })
 
 function netForItem(item: Item) {
@@ -174,6 +177,8 @@ async function mapDocument(db: Firestore, id: string, data: DocumentData): Promi
     relatedInvoice: typeof data.relatedInvoiceId === 'string' ? data.relatedInvoiceId : undefined,
     originalQuotationId: typeof data.originalQuotationId === 'string' ? data.originalQuotationId : undefined,
     companySnapshot: data.companySnapshot ? mapSettings(data.companySnapshot as DocumentData) : undefined,
+    signatureName: typeof data.signatureName === 'string' ? data.signatureName : '',
+    signatureStoragePath: typeof data.signatureStoragePath === 'string' ? data.signatureStoragePath : undefined,
     vatRegistered: data.vatRegistered === true || (data.companySnapshot as DocumentData | undefined)?.vatRegistered === true,
     vatRate: Number(data.vatRate ?? (data.companySnapshot as DocumentData | undefined)?.vatRate ?? 15),
     vatInclusive: data.vatCalculationMethod === 'inclusive' || (data.companySnapshot as DocumentData | undefined)?.vatCalculationMethod === 'inclusive',
@@ -242,6 +247,49 @@ export function useBusinessData() {
   }, [db, state.mutate])
 
   return { ...state, error: state.error ?? streamError }
+}
+
+export function firebaseStorageErrorMessage(error: unknown) {
+  const code = typeof error === 'object' && error && 'code' in error ? String(error.code) : ''
+  if (code === 'storage/object-not-found') return 'The saved image is missing from Firebase Storage. Upload it again.'
+  if (code === 'storage/unauthorized') return 'Firebase Storage rules denied this request. Publish storage.rules and confirm the administrator profile is active.'
+  if (code === 'storage/bucket-not-found' || code === 'storage/no-default-bucket') return 'The Firebase Storage bucket is unavailable. Enable Storage for this project and verify its bucket configuration.'
+  if (code === 'storage/unknown') return 'Firebase Storage returned an unknown server error. Check the bucket and storage.rules, then try uploading again.'
+  return error instanceof Error ? error.message : 'Could not access Firebase Storage.'
+}
+
+export async function uploadPrivateImage(storage: FirebaseStorage, path: string, file: File, userId: string) {
+  if (!['image/png', 'image/jpeg'].includes(file.type)) throw new Error('Choose a PNG or JPEG image.')
+  if (file.size > 2 * 1024 * 1024) throw new Error('Image files must be 2 MB or smaller.')
+  await uploadBytes(storageRef(storage, path), file, { contentType: file.type, customMetadata: { uploadedBy: userId } })
+  return path
+}
+
+type StorageImageData = { resource: Blob | string; usedFallback: boolean; originalError?: unknown }
+
+export function useStorageImage(path: string | undefined, fallbackPath?: string) {
+  const { storage } = useRequiredFirebaseServices()
+  const asset = useSWR<StorageImageData>(path ? `firebase-storage-image:${path}` : null, async () => {
+    if (path?.startsWith('/')) return { resource: path, usedFallback: false }
+    try {
+      const bytes = await getBytes(storageRef(storage, path!), 2 * 1024 * 1024)
+      const contentType = path?.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg'
+      return { resource: new Blob([bytes], { type: contentType }), usedFallback: false }
+    } catch (error) {
+      if (fallbackPath) return { resource: fallbackPath, usedFallback: true, originalError: error }
+      throw error
+    }
+  }, { revalidateOnFocus: false, revalidateOnReconnect: false })
+  const [url, setUrl] = useState<string>()
+  useEffect(() => {
+    const resource = asset.data?.resource
+    if (typeof resource === 'string') { setUrl(resource); return }
+    if (!resource) { setUrl(undefined); return }
+    const objectUrl = URL.createObjectURL(resource)
+    setUrl(objectUrl)
+    return () => URL.revokeObjectURL(objectUrl)
+  }, [asset.data])
+  return { url, error: asset.error ?? asset.data?.originalError, isLoading: asset.isLoading, usedFallback: asset.data?.usedFallback ?? false }
 }
 
 export class DuplicateCustomerError extends Error {
@@ -402,6 +450,8 @@ export async function saveDocument(db: Firestore, input: BusinessDoc, settings: 
       updatedAt: serverTimestamp(),
       issuedAt: issue ? existing?.issuedAt ?? serverTimestamp() : existing?.issuedAt ?? null,
       paymentMethod: input.paymentMethod ?? null,
+      signatureName: input.signatureName ?? '',
+      signatureStoragePath: input.signatureStoragePath ?? null,
       vatRegistered: input.vatRegistered,
       vatRate: input.vatRate,
       vatCalculationMethod: input.vatInclusive ? 'inclusive' : 'exclusive',
@@ -427,7 +477,7 @@ export async function updateQuotationStatus(db: Firestore, quotationId: string, 
   })
 }
 
-export async function recordPayment(db: Firestore, input: { invoiceId: string; receiptId: string; amount: number; method: string; reference: string; date: string; description: string }, settings: SettingsData, userId: string) {
+export async function recordPayment(db: Firestore, input: { invoiceId: string; receiptId: string; amount: number; method: string; reference: string; date: string; description: string; signatureName?: string; signatureStoragePath?: string }, settings: SettingsData, userId: string) {
   if (!Number.isFinite(input.amount) || input.amount <= 0) throw new Error('Enter a payment amount greater than zero.')
   const invoiceRef = doc(db, 'documents', input.invoiceId)
   const receiptRef = doc(db, 'documents', input.receiptId)
@@ -486,6 +536,8 @@ export async function recordPayment(db: Firestore, input: { invoiceId: string; r
       updatedAt: serverTimestamp(),
       issuedAt: serverTimestamp(),
       paymentMethod: input.method,
+      signatureName: input.signatureName ?? '',
+      signatureStoragePath: input.signatureStoragePath ?? null,
       vatRegistered: false,
       vatRate: 0,
       vatCalculationMethod: 'exclusive',
@@ -526,6 +578,8 @@ export async function recordPayment(db: Firestore, input: { invoiceId: string; r
       reference: input.reference,
       paymentMethod: input.method,
       relatedInvoice: input.invoiceId,
+      signatureName: input.signatureName ?? '',
+      signatureStoragePath: input.signatureStoragePath,
       companySnapshot: mapSettings((invoice.companySnapshot ?? companySnapshot(settings)) as DocumentData),
       vatRegistered: false,
       vatRate: 0,
