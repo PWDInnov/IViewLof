@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
-import { browserLocalPersistence, onAuthStateChanged, sendPasswordResetEmail, setPersistence, signInWithEmailAndPassword, signOut, type User } from 'firebase/auth'
+import { browserLocalPersistence, inMemoryPersistence, onAuthStateChanged, sendPasswordResetEmail, setPersistence, signInWithEmailAndPassword, signOut, type User } from 'firebase/auth'
 import { doc, onSnapshot, serverTimestamp, updateDoc } from 'firebase/firestore'
 import { useFirebaseServices } from '@/lib/firebase-context'
 
@@ -28,22 +28,46 @@ export function FirebaseAuthGate({ children }: { children: ReactNode }) {
     setState('loading')
     let active = true
     let stopProfile: (() => void) | undefined
-    let stopAuth: (() => void) | undefined
-    setPersistence(services.auth, browserLocalPersistence)
-      .then(() => {
+    let profileTimer: ReturnType<typeof setTimeout> | undefined
+
+    const clearProfileTimer = () => {
+      if (profileTimer) {
+        clearTimeout(profileTimer)
+        profileTimer = undefined
+      }
+    }
+
+    void setPersistence(services.auth, browserLocalPersistence).catch(() => {
+      void setPersistence(services.auth, inMemoryPersistence).catch(() => undefined)
+    })
+
+    const authTimer = setTimeout(() => {
+      if (active) setState(current => current === 'loading' ? 'signed-out' : current)
+    }, 6000)
+
+    const stopAuth = onAuthStateChanged(
+      services.auth,
+      nextUser => {
+        clearTimeout(authTimer)
+        clearProfileTimer()
+        stopProfile?.()
         if (!active) return
-        stopAuth = onAuthStateChanged(services.auth, nextUser => {
-          stopProfile?.()
-          setUser(nextUser)
-          setProfile(null)
-          setAuthError('')
-          if (!nextUser) {
-            setState('signed-out')
-            return
-          }
-          setState('loading')
-          const profileRef = doc(services.db, 'users', nextUser.uid)
-          stopProfile = onSnapshot(profileRef, snapshot => {
+        setUser(nextUser)
+        setProfile(null)
+        setAuthError('')
+        if (!nextUser) {
+          setState('signed-out')
+          return
+        }
+        setState('loading')
+        const profileRef = doc(services.db, 'users', nextUser.uid)
+        profileTimer = setTimeout(() => {
+          if (active) setState(current => current === 'loading' ? 'error' : current)
+        }, 10000)
+        stopProfile = onSnapshot(
+          profileRef,
+          snapshot => {
+            clearProfileTimer()
             if (!active) return
             const data = snapshot.data() as Profile | undefined
             if (!snapshot.exists() || !data || data.active !== true || !['admin', 'administrator'].includes(data.role?.toLowerCase())) {
@@ -56,16 +80,26 @@ export function FirebaseAuthGate({ children }: { children: ReactNode }) {
               lastLoginRecorded.current.add(nextUser.uid)
               void updateDoc(profileRef, { lastLogin: serverTimestamp() }).catch(() => lastLoginRecorded.current.delete(nextUser.uid))
             }
-          }, () => {
+          },
+          () => {
+            clearProfileTimer()
             if (active) setState('error')
-          })
-        })
-      })
-      .catch(() => { if (active) setState('error') })
+          },
+        )
+      },
+      () => {
+        clearTimeout(authTimer)
+        clearProfileTimer()
+        if (active) setState('error')
+      },
+    )
+
     return () => {
       active = false
+      clearTimeout(authTimer)
+      clearProfileTimer()
       stopProfile?.()
-      stopAuth?.()
+      stopAuth()
     }
   }, [services, configError])
 

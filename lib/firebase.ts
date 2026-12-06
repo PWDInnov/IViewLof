@@ -2,8 +2,7 @@
 
 import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app'
 import { getAuth, type Auth } from 'firebase/auth'
-import { getFirestore, type Firestore } from 'firebase/firestore'
-import { getStorage, type FirebaseStorage } from 'firebase/storage'
+import { getFirestore, initializeFirestore, type Firestore } from 'firebase/firestore'
 
 const firebaseConfig = (apiKey: string) => ({
   apiKey,
@@ -15,13 +14,24 @@ const firebaseConfig = (apiKey: string) => ({
   measurementId: 'G-YZN6ZLWSK8',
 })
 
-let cachedServices: { app: FirebaseApp; auth: Auth; db: Firestore; storage: FirebaseStorage } | undefined
+let cachedServices: { app: FirebaseApp; auth: Auth; db: Firestore } | undefined
+
+function createFirestore(app: FirebaseApp): Firestore {
+  try {
+    return initializeFirestore(app, { experimentalAutoDetectLongPolling: true })
+  } catch {
+    return getFirestore(app)
+  }
+}
 
 export function getFirebaseServices(apiKey: string) {
-  if (!apiKey) throw new Error('Firebase configuration is unavailable.')
+  const cleanedKey = apiKey.trim()
+  if (!cleanedKey || cleanedKey === 'YOUR_FIREBASE_API_KEY') {
+    throw new Error('Firebase configuration is unavailable.')
+  }
   if (!cachedServices) {
-    const app = getApps().length ? getApp() : initializeApp(firebaseConfig(apiKey))
-    cachedServices = { app, auth: getAuth(app), db: getFirestore(app), storage: getStorage(app) }
+    const app = getApps().length ? getApp() : initializeApp(firebaseConfig(cleanedKey))
+    cachedServices = { app, auth: getAuth(app), db: createFirestore(app) }
   }
   return cachedServices
 }

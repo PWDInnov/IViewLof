@@ -5,14 +5,32 @@ import {
   collection, doc, getDoc, getDocs, onSnapshot, query, runTransaction, serverTimestamp,
   where, type DocumentData, type Firestore,
 } from 'firebase/firestore'
-import { getBytes, ref as storageRef, uploadBytes, type FirebaseStorage } from 'firebase/storage'
 import useSWR from 'swr'
 import type { BusinessDoc, Customer, Item, ServiceRecord, SettingsData } from '@/components/business-manager'
 import { useRequiredFirebaseServices } from '@/lib/firebase-context'
+import {
+  calculateDocumentFinancials,
+  calculateInvoiceStatusAndBalance,
+  fromCents,
+  getLocalDateString,
+  isPaymentRecordValid,
+  isReceiptStatusValid,
+  roundCurrency,
+  toCents,
+  validateLineItems,
+  validatePaymentSubmission,
+  validateVatConfiguration,
+  type FinancialSnapshot,
+  type PaymentRecord,
+} from '@/lib/financial-engine'
 
-export type BusinessState = { docs: BusinessDoc[]; customers: Customer[]; services: ServiceRecord[]; settings: SettingsData | null }
-type StoredItem = Item & { category?: string; vatRate?: number }
-type Financials = { subtotal: number; discountTotal: number; vatTotal: number; grandTotal: number }
+export type BusinessState = {
+  docs: BusinessDoc[]
+  payments: PaymentRecord[]
+  customers: Customer[]
+  services: ServiceRecord[]
+  settings: SettingsData | null
+}
 
 const serviceDefaults = [
   { name: 'Accommodation / Airbnb', category: 'Accommodation / Airbnb' },
@@ -24,7 +42,6 @@ const serviceDefaults = [
   { name: 'Other Services', category: 'Other Services' },
 ]
 
-const roundMoney = (value: number) => Math.round((Number.isFinite(value) ? value : 0) * 100) / 100
 const normalizedName = (value: string) => value.trim().toLocaleLowerCase().replace(/\s+/g, ' ')
 const documentType = (kind: BusinessDoc['kind']) => kind.toLowerCase()
 const documentKind = (kind: unknown): BusinessDoc['kind'] => kind === 'quotation' ? 'Quotation' : kind === 'receipt' ? 'Receipt' : 'Invoice'
@@ -76,7 +93,6 @@ const companySnapshot = (settings: SettingsData) => ({
   invoiceSequence: settings.invoiceSequence,
   quotationSequence: settings.quotationSequence,
   receiptSequence: settings.receiptSequence,
-  stampStoragePath: settings.stampStoragePath,
 })
 const mapCustomer = (id: string, data: DocumentData): Customer => ({
   id,
@@ -93,7 +109,7 @@ const mapService = (id: string, data: DocumentData): ServiceRecord => ({
   name: String(data.serviceName ?? ''),
   category: String(data.category ?? ''),
   description: String(data.description ?? ''),
-  defaultPrice: Number(data.defaultPrice ?? 0),
+  defaultPrice: roundCurrency(Number(data.defaultPrice ?? 0)),
   vatTreatment: data.vatTreatment === 'exempt' ? 'exempt' : 'taxable',
   active: data.active !== false,
 })
@@ -114,7 +130,7 @@ const mapSettings = (data: DocumentData): SettingsData => ({
   branchCode: String(data.branchCode ?? ''),
   swift: String(data.swiftCode ?? ''),
   vatRegistered: data.vatRegistered === true,
-  vatRate: Number(data.vatRate ?? 15),
+  vatRate: typeof data.vatRate === 'number' && Number.isFinite(data.vatRate) ? data.vatRate : 15,
   vatInclusive: data.vatCalculationMethod === 'inclusive',
   paymentTerms: String(data.defaultPaymentTerms ?? 'Payment due within 7 days.'),
   invoicePrefix: String(data.invoicePrefix ?? 'INV'),
@@ -123,38 +139,85 @@ const mapSettings = (data: DocumentData): SettingsData => ({
   invoiceSequence: Number(data.invoiceSequence ?? 1),
   quotationSequence: Number(data.quotationSequence ?? 1),
   receiptSequence: Number(data.receiptSequence ?? 1),
-  stampStoragePath: String(data.stampStoragePath ?? '/company-stamp.png'),
+})
+const mapPayment = (id: string, data: DocumentData): PaymentRecord => ({
+  id,
+  paymentNumber: String(data.paymentNumber ?? ''),
+  invoiceId: String(data.invoiceId ?? ''),
+  invoiceNumber: String(data.invoiceNumber ?? ''),
+  customerId: typeof data.customerId === 'string' ? data.customerId : undefined,
+  customerName: typeof data.customerName === 'string' ? data.customerName : undefined,
+  amountReceived: roundCurrency(Number(data.amountReceived ?? 0)),
+  paymentMethod: String(data.paymentMethod ?? ''),
+  paymentReference: String(data.paymentReference ?? ''),
+  paymentDate: dateValue(data.paymentDate),
+  description: String(data.description ?? ''),
+  status: String(data.status ?? 'recorded'),
 })
 
-function netForItem(item: Item) {
-  return roundMoney(Math.max(0, item.quantity * item.unitPrice * (1 - item.discount / 100)))
-}
-function validateItems(items: Item[]) {
-  if (items.length === 0) throw new Error('Add at least one service item.')
-  for (const [index, item] of items.entries()) {
-    if (!item.description.trim()) throw new Error(`Add a description for item ${index + 1}.`)
-    if (!Number.isFinite(item.quantity) || item.quantity <= 0) throw new Error(`Quantity for item ${index + 1} must be greater than zero.`)
-    if (!Number.isFinite(item.unitPrice) || item.unitPrice < 0) throw new Error(`Unit price for item ${index + 1} cannot be negative.`)
-    if (!Number.isFinite(item.discount) || item.discount < 0 || item.discount > 100) throw new Error(`Discount for item ${index + 1} must be between 0 and 100.`)
+function mapItem(id: string, data: DocumentData): Item {
+  return {
+    id,
+    description: String(data.description ?? ''),
+    category: typeof data.category === 'string' ? data.category : undefined,
+    quantity: Number.isFinite(Number(data.quantity)) ? Number(data.quantity) : 0,
+    unitPrice: roundCurrency(Number(data.unitPrice ?? 0)),
+    discount: Number.isFinite(Number(data.discount)) ? Number(data.discount) : 0,
+    vat: data.vatTreatment !== 'exempt',
   }
 }
-function getFinancials(items: Item[], vatRegistered: boolean, vatRate: number, vatInclusive: boolean): Financials {
-  const gross = roundMoney(items.reduce((sum, item) => sum + netForItem(item), 0))
-  const taxable = vatRegistered ? items.filter(item => item.vat).reduce((sum, item) => sum + netForItem(item), 0) : 0
-  const vatTotal = vatRegistered ? roundMoney(taxable * (vatInclusive ? vatRate / (100 + vatRate) : vatRate / 100)) : 0
-  const discountTotal = roundMoney(items.reduce((sum, item) => sum + Math.max(0, item.quantity * item.unitPrice - netForItem(item)), 0))
-  return { subtotal: roundMoney(gross - (vatInclusive ? vatTotal : 0)), discountTotal, vatTotal, grandTotal: roundMoney(gross + (vatInclusive ? 0 : vatTotal)) }
-}
-function mapItem(id: string, data: DocumentData): Item {
-  return { id, description: String(data.description ?? ''), quantity: Number(data.quantity ?? 0), unitPrice: Number(data.unitPrice ?? 0), discount: Number(data.discount ?? 0), vat: data.vatTreatment !== 'exempt' }
-}
+
 async function mapDocument(db: Firestore, id: string, data: DocumentData): Promise<BusinessDoc> {
   const itemIds = Array.isArray(data.itemIds) ? data.itemIds.map(String) : []
   const itemSnapshots = await Promise.all(itemIds.map(itemId => getDoc(doc(db, 'documents', id, 'items', itemId))))
   const customerData = (data.customerSnapshot ?? {}) as DocumentData
+  const companyData = (data.companySnapshot ?? undefined) as DocumentData | undefined
+  const kind = documentKind(data.documentType)
+  const status = displayStatus(data.status)
+
+  const vatRegistered =
+    kind === 'Receipt'
+      ? false
+      : typeof data.vatRegistered === 'boolean'
+        ? data.vatRegistered
+        : companyData?.vatRegistered === true
+
+  const vatRate =
+    kind === 'Receipt'
+      ? 0
+      : typeof data.vatRate === 'number' && Number.isFinite(data.vatRate)
+        ? data.vatRate
+        : typeof companyData?.vatRate === 'number' && Number.isFinite(companyData.vatRate)
+          ? companyData.vatRate
+          : 0
+
+  const vatInclusive =
+    kind === 'Receipt'
+      ? false
+      : typeof data.vatCalculationMethod === 'string'
+        ? data.vatCalculationMethod === 'inclusive'
+        : companyData?.vatCalculationMethod === 'inclusive'
+
+  const financialSnapshot: FinancialSnapshot | undefined =
+    status !== 'Draft' &&
+    typeof data.subtotal === 'number' &&
+    Number.isFinite(data.subtotal) &&
+    typeof data.vatTotal === 'number' &&
+    Number.isFinite(data.vatTotal) &&
+    typeof data.grandTotal === 'number' &&
+    Number.isFinite(data.grandTotal)
+      ? {
+          subtotal: roundCurrency(data.subtotal),
+          discountTotal: typeof data.discountTotal === 'number' && Number.isFinite(data.discountTotal) ? roundCurrency(data.discountTotal) : 0,
+          taxableAmount: typeof data.taxableAmount === 'number' && Number.isFinite(data.taxableAmount) ? roundCurrency(data.taxableAmount) : undefined,
+          vatTotal: roundCurrency(data.vatTotal),
+          grandTotal: roundCurrency(data.grandTotal),
+        }
+      : undefined
+
   return {
     id,
-    kind: documentKind(data.documentType),
+    kind,
     number: String(data.documentNumber ?? ''),
     date: dateValue(data.issueDate),
     dueDate: dateValue(data.documentType === 'quotation' ? data.expiryDate : data.dueDate),
@@ -170,18 +233,18 @@ async function mapDocument(db: Firestore, id: string, data: DocumentData): Promi
     },
     items: itemSnapshots.filter(snapshot => snapshot.exists()).map(snapshot => mapItem(snapshot.id, snapshot.data() ?? {})),
     notes: String(data.notes ?? data.terms ?? ''),
-    status: displayStatus(data.status),
-    amountPaid: Number(data.amountPaid ?? 0),
+    status,
+    amountPaid: roundCurrency(Number(data.amountPaid ?? 0)),
     reference: String(data.referenceNumber ?? ''),
     paymentMethod: typeof data.paymentMethod === 'string' ? data.paymentMethod : undefined,
     relatedInvoice: typeof data.relatedInvoiceId === 'string' ? data.relatedInvoiceId : undefined,
+    paymentId: typeof data.paymentId === 'string' ? data.paymentId : kind === 'Receipt' ? id : undefined,
     originalQuotationId: typeof data.originalQuotationId === 'string' ? data.originalQuotationId : undefined,
-    companySnapshot: data.companySnapshot ? mapSettings(data.companySnapshot as DocumentData) : undefined,
-    signatureName: typeof data.signatureName === 'string' ? data.signatureName : '',
-    signatureStoragePath: typeof data.signatureStoragePath === 'string' ? data.signatureStoragePath : undefined,
-    vatRegistered: data.vatRegistered === true || (data.companySnapshot as DocumentData | undefined)?.vatRegistered === true,
-    vatRate: Number(data.vatRate ?? (data.companySnapshot as DocumentData | undefined)?.vatRate ?? 15),
-    vatInclusive: data.vatCalculationMethod === 'inclusive' || (data.companySnapshot as DocumentData | undefined)?.vatCalculationMethod === 'inclusive',
+    companySnapshot: companyData ? mapSettings(companyData) : undefined,
+    vatRegistered,
+    vatRate,
+    vatInclusive,
+    financialSnapshot,
   }
 }
 
@@ -207,16 +270,19 @@ async function ensureDefaultServices(db: Firestore, userId: string) {
 
 export async function loadBusinessData(db: Firestore, userId: string): Promise<BusinessState> {
   await ensureDefaultServices(db, userId)
-  const [settingsSnapshot, customersSnapshot, servicesSnapshot, documentsSnapshot] = await Promise.all([
+  const [settingsSnapshot, customersSnapshot, servicesSnapshot, documentsSnapshot, paymentsSnapshot] = await Promise.all([
     getDoc(doc(db, 'company_settings', 'main')),
     getDocs(collection(db, 'customers')),
     getDocs(collection(db, 'services')),
     getDocs(collection(db, 'documents')),
+    getDocs(collection(db, 'payments')),
   ])
   const docs = await Promise.all(documentsSnapshot.docs.map(snapshot => mapDocument(db, snapshot.id, snapshot.data())))
   docs.sort((a, b) => b.date.localeCompare(a.date))
+  const payments = paymentsSnapshot.docs.map(snapshot => mapPayment(snapshot.id, snapshot.data()))
   return {
     docs,
+    payments,
     customers: customersSnapshot.docs.map(snapshot => mapCustomer(snapshot.id, snapshot.data())),
     services: servicesSnapshot.docs.map(snapshot => mapService(snapshot.id, snapshot.data())),
     settings: settingsSnapshot.exists() ? mapSettings(settingsSnapshot.data()) : null,
@@ -237,59 +303,17 @@ export function useBusinessData() {
     const stopSettings = onSnapshot(doc(db, 'company_settings', 'main'), snapshot => update({ settings: snapshot.exists() ? mapSettings(snapshot.data()) : null }), setStreamError)
     const stopCustomers = onSnapshot(collection(db, 'customers'), snapshot => update({ customers: snapshot.docs.map(item => mapCustomer(item.id, item.data())) }), setStreamError)
     const stopServices = onSnapshot(collection(db, 'services'), snapshot => update({ services: snapshot.docs.map(item => mapService(item.id, item.data())) }), setStreamError)
+    const stopPayments = onSnapshot(collection(db, 'payments'), snapshot => update({ payments: snapshot.docs.map(item => mapPayment(item.id, item.data())) }), setStreamError)
     const stopDocuments = onSnapshot(collection(db, 'documents'), snapshot => {
       void Promise.all(snapshot.docs.map(item => mapDocument(db, item.id, item.data()))).then(docs => {
         docs.sort((a, b) => b.date.localeCompare(a.date))
         update({ docs })
       }).catch(setStreamError)
     }, setStreamError)
-    return () => { stopSettings(); stopCustomers(); stopServices(); stopDocuments() }
+    return () => { stopSettings(); stopCustomers(); stopServices(); stopPayments(); stopDocuments() }
   }, [db, state.mutate])
 
   return { ...state, error: state.error ?? streamError }
-}
-
-export function firebaseStorageErrorMessage(error: unknown) {
-  const code = typeof error === 'object' && error && 'code' in error ? String(error.code) : ''
-  if (code === 'storage/object-not-found') return 'The saved image is missing from Firebase Storage. Upload it again.'
-  if (code === 'storage/unauthorized') return 'Firebase Storage rules denied this request. Publish storage.rules and confirm the administrator profile is active.'
-  if (code === 'storage/bucket-not-found' || code === 'storage/no-default-bucket') return 'The Firebase Storage bucket is unavailable. Enable Storage for this project and verify its bucket configuration.'
-  if (code === 'storage/unknown') return 'Firebase Storage returned an unknown server error. Check the bucket and storage.rules, then try uploading again.'
-  return error instanceof Error ? error.message : 'Could not access Firebase Storage.'
-}
-
-export async function uploadPrivateImage(storage: FirebaseStorage, path: string, file: File, userId: string) {
-  if (!['image/png', 'image/jpeg'].includes(file.type)) throw new Error('Choose a PNG or JPEG image.')
-  if (file.size > 2 * 1024 * 1024) throw new Error('Image files must be 2 MB or smaller.')
-  await uploadBytes(storageRef(storage, path), file, { contentType: file.type, customMetadata: { uploadedBy: userId } })
-  return path
-}
-
-type StorageImageData = { resource: Blob | string; usedFallback: boolean; originalError?: unknown }
-
-export function useStorageImage(path: string | undefined, fallbackPath?: string) {
-  const { storage } = useRequiredFirebaseServices()
-  const asset = useSWR<StorageImageData>(path ? `firebase-storage-image:${path}` : null, async () => {
-    if (path?.startsWith('/')) return { resource: path, usedFallback: false }
-    try {
-      const bytes = await getBytes(storageRef(storage, path!), 2 * 1024 * 1024)
-      const contentType = path?.toLowerCase().endsWith('.png') ? 'image/png' : 'image/jpeg'
-      return { resource: new Blob([bytes], { type: contentType }), usedFallback: false }
-    } catch (error) {
-      if (fallbackPath) return { resource: fallbackPath, usedFallback: true, originalError: error }
-      throw error
-    }
-  }, { revalidateOnFocus: false, revalidateOnReconnect: false })
-  const [url, setUrl] = useState<string>()
-  useEffect(() => {
-    const resource = asset.data?.resource
-    if (typeof resource === 'string') { setUrl(resource); return }
-    if (!resource) { setUrl(undefined); return }
-    const objectUrl = URL.createObjectURL(resource)
-    setUrl(objectUrl)
-    return () => URL.revokeObjectURL(objectUrl)
-  }, [asset.data])
-  return { url, error: asset.error ?? asset.data?.originalError, isLoading: asset.isLoading, usedFallback: asset.data?.usedFallback ?? false }
 }
 
 export class DuplicateCustomerError extends Error {
@@ -340,13 +364,14 @@ export async function saveService(db: Firestore, service: ServiceRecord, userId:
   if (!Number.isFinite(service.defaultPrice) || service.defaultPrice < 0) throw new Error('Default service price cannot be negative.')
   const id = service.id || crypto.randomUUID()
   const ref = doc(db, 'services', id)
+  const cleanPrice = roundCurrency(service.defaultPrice)
   await runTransaction(db, async transaction => {
     const existing = await transaction.get(ref)
-    transaction.set(ref, { serviceName: service.name.trim(), category: service.category.trim(), description: service.description.trim(), defaultPrice: roundMoney(service.defaultPrice), vatTreatment: service.vatTreatment, active: service.active, createdAt: existing.data()?.createdAt ?? serverTimestamp(), updatedAt: serverTimestamp(), createdBy: existing.data()?.createdBy ?? userId })
+    transaction.set(ref, { serviceName: service.name.trim(), category: service.category.trim(), description: service.description.trim(), defaultPrice: cleanPrice, vatTreatment: service.vatTreatment, active: service.active, createdAt: existing.data()?.createdAt ?? serverTimestamp(), updatedAt: serverTimestamp(), createdBy: existing.data()?.createdBy ?? userId })
     const auditRef = doc(collection(db, 'audit_logs'))
     transaction.set(auditRef, { action: existing.exists() ? 'service_updated' : 'service_created', documentId: id, documentNumber: '', performedBy: userId, timestamp: serverTimestamp(), description: `${existing.exists() ? 'Updated' : 'Created'} service ${service.name}` })
   })
-  return { ...service, id }
+  return { ...service, id, defaultPrice: cleanPrice }
 }
 
 export async function setServiceActive(db: Firestore, serviceId: string, active: boolean, userId: string) {
@@ -371,42 +396,81 @@ function allocateSequence(sequenceData: DocumentData | undefined, kind: Business
 }
 
 function serializedItems(items: Item[], vatRate: number, vatRegistered: boolean, vatInclusive: boolean) {
-  return items.map((item, index) => {
-    const netAmount = netForItem(item)
+  const totals = calculateDocumentFinancials(items, { vatRegistered, vatRate, vatInclusive })
+  const serialized = items.map((item, index) => {
+    const line = totals.lines[index]
     const taxable = vatRegistered && item.vat
-    const vatAmount = taxable ? roundMoney(netAmount * (vatInclusive ? vatRate / (100 + vatRate) : vatRate / 100)) : 0
     return {
       id: item.id,
       description: item.description.trim(),
       category: item.category ?? '',
-      quantity: item.quantity,
-      unitPrice: roundMoney(item.unitPrice),
-      discount: item.discount,
-      vatRate: taxable ? vatRate : 0,
+      quantity: line.quantity,
+      unitPrice: line.unitPrice,
+      discount: line.discountValue,
+      discountAmount: line.discountAmount,
+      vatRate: line.vatRateApplied,
       vatTreatment: taxable ? 'taxable' : 'exempt',
-      netAmount,
-      vatAmount,
-      totalAmount: roundMoney(netAmount + (vatInclusive ? 0 : vatAmount)),
+      netAmount: line.subtotal,
+      taxableAmount: line.taxableAmount,
+      vatAmount: line.vatAmount,
+      totalAmount: line.lineTotal,
       itemOrder: index,
     }
   })
+  return { serialized, totals }
 }
 
 export async function saveDocument(db: Firestore, input: BusinessDoc, settings: SettingsData, userId: string, issue: boolean) {
   if (input.kind === 'Receipt') throw new Error('Receipts can only be created from a recorded invoice payment.')
   if (!input.customer.name.trim()) throw new Error('Add a customer name before saving.')
-  validateItems(input.items)
-  if (input.vatRegistered && (!Number.isFinite(input.vatRate) || input.vatRate < 0 || input.vatRate > 100)) throw new Error('VAT rate must be between 0 and 100 percent.')
+  validateLineItems(input.items)
+  validateVatConfiguration(input.vatRegistered, input.vatRate)
+
   const docRef = doc(db, 'documents', input.id)
   const sequenceRef = doc(db, 'document_sequences', input.kind.toLowerCase())
-  const itemValues = serializedItems(input.items, input.vatRate, input.vatRegistered, input.vatInclusive)
-  const totals = getFinancials(input.items, input.vatRegistered, input.vatRate, input.vatInclusive)
-  const finalStatus = issue ? input.kind === 'Invoice' && input.amountPaid >= totals.grandTotal && totals.grandTotal > 0 ? 'paid' : 'issued' : 'draft'
+  const { serialized: itemValues, totals } = serializedItems(input.items, input.vatRate, input.vatRegistered, input.vatInclusive)
+  // Invoices can only become Paid via recorded payment transactions, never on initial save/issue.
+  const finalStatus = issue ? 'issued' : 'draft'
+
+  // Pre-query any existing invoices converted from the same quotation so we can verify atomically inside the transaction
+  const relatedConvertedRefs =
+    input.kind === 'Invoice' && input.originalQuotationId
+      ? (await getDocs(query(collection(db, 'documents'), where('originalQuotationId', '==', input.originalQuotationId)))).docs
+          .filter(snapshot => snapshot.id !== input.id)
+          .map(snapshot => doc(db, 'documents', snapshot.id))
+      : []
 
   return runTransaction(db, async transaction => {
     const existingSnapshot = await transaction.get(docRef)
     const existing = existingSnapshot.data()
     if (existing && existing.status !== 'draft') throw new Error('Issued documents are immutable. Start a new document to revise it.')
+
+    if (input.kind === 'Invoice' && input.originalQuotationId) {
+      const quotationSnapshot = await transaction.get(doc(db, 'documents', input.originalQuotationId))
+      if (!quotationSnapshot.exists() || quotationSnapshot.data().documentType !== 'quotation') {
+        throw new Error('The original quotation could not be found.')
+      }
+      if (String(quotationSnapshot.data().status) !== 'accepted') {
+        throw new Error('Only an accepted quotation can be converted into an invoice.')
+      }
+      const convertedSnapshots = await Promise.all(relatedConvertedRefs.map(ref => transaction.get(ref)))
+      const duplicateConversion = convertedSnapshots.find(
+        snap => {
+          if (!snap.exists()) return false
+          const snapData = snap.data()
+          return snapData.documentType === 'invoice' && !['cancelled', 'void'].includes(String(snapData.status))
+        },
+      )
+      if (duplicateConversion) {
+        const dupNumber = String(duplicateConversion.data()?.documentNumber ?? '')
+        throw new Error(
+          dupNumber
+            ? `This quotation has already been converted to invoice ${dupNumber}.`
+            : 'This quotation has already been converted into an invoice.',
+        )
+      }
+    }
+
     let number = existing?.documentNumber as string | undefined
     if (!number) {
       const sequenceSnapshot = await transaction.get(sequenceRef)
@@ -421,25 +485,33 @@ export async function saveDocument(db: Firestore, input: BusinessDoc, settings: 
       const { id, ...data } = item
       transaction.set(doc(db, 'documents', input.id, 'items', id), data)
     })
-    const existingPaid = Number(existing?.amountPaid ?? input.amountPaid ?? 0)
+
+    const effectiveVatRate = input.vatRegistered ? input.vatRate : 0
+    const snapshotSettings: SettingsData = {
+      ...settings,
+      vatRegistered: input.vatRegistered,
+      vatRate: effectiveVatRate,
+      vatInclusive: input.vatInclusive,
+    }
     const rootData = {
       documentNumber: number,
       documentType: documentType(input.kind),
       customerId: input.customer.id || null,
       customerSnapshot: customerSnapshot(input.customer),
-      companySnapshot: companySnapshot(settings),
+      companySnapshot: companySnapshot(snapshotSettings),
       issueDate: input.date,
       dueDate: input.kind === 'Invoice' ? input.dueDate || null : null,
       expiryDate: input.kind === 'Quotation' ? input.dueDate || null : null,
       referenceNumber: input.reference || '',
       originalQuotationId: input.originalQuotationId ?? null,
-      relatedInvoiceId: input.kind === 'Receipt' ? input.relatedInvoice ?? null : null,
+      relatedInvoiceId: null,
       subtotal: totals.subtotal,
       discountTotal: totals.discountTotal,
+      taxableAmount: totals.taxableAmount,
       vatTotal: totals.vatTotal,
       grandTotal: totals.grandTotal,
-      amountPaid: existingPaid,
-      outstandingBalance: input.kind === 'Invoice' ? roundMoney(Math.max(0, totals.grandTotal - existingPaid)) : 0,
+      amountPaid: 0,
+      outstandingBalance: input.kind === 'Invoice' ? totals.grandTotal : 0,
       status: finalStatus,
       notes: input.notes,
       terms: input.notes || settings.paymentTerms,
@@ -450,17 +522,31 @@ export async function saveDocument(db: Firestore, input: BusinessDoc, settings: 
       updatedAt: serverTimestamp(),
       issuedAt: issue ? existing?.issuedAt ?? serverTimestamp() : existing?.issuedAt ?? null,
       paymentMethod: input.paymentMethod ?? null,
-      signatureName: input.signatureName ?? '',
-      signatureStoragePath: input.signatureStoragePath ?? null,
       vatRegistered: input.vatRegistered,
-      vatRate: input.vatRate,
+      vatRate: effectiveVatRate,
       vatCalculationMethod: input.vatInclusive ? 'inclusive' : 'exclusive',
       itemIds: currentItemIds,
     }
     transaction.set(docRef, rootData)
     const auditRef = doc(collection(db, 'audit_logs'))
     transaction.set(auditRef, { action: issue ? 'document_issued' : 'draft_saved', documentId: input.id, documentNumber: number, performedBy: userId, timestamp: serverTimestamp(), description: `${issue ? 'Issued' : 'Saved draft'} ${input.kind.toLowerCase()} ${number}` })
-    return { ...input, number, status: displayStatus(finalStatus), amountPaid: existingPaid, companySnapshot: settings }
+    return {
+      ...input,
+      number,
+      status: displayStatus(finalStatus),
+      amountPaid: 0,
+      vatRate: effectiveVatRate,
+      companySnapshot: snapshotSettings,
+      financialSnapshot: issue
+        ? {
+            subtotal: totals.subtotal,
+            discountTotal: totals.discountTotal,
+            taxableAmount: totals.taxableAmount,
+            vatTotal: totals.vatTotal,
+            grandTotal: totals.grandTotal,
+          }
+        : undefined,
+    }
   })
 }
 
@@ -477,36 +563,107 @@ export async function updateQuotationStatus(db: Firestore, quotationId: string, 
   })
 }
 
-export async function recordPayment(db: Firestore, input: { invoiceId: string; receiptId: string; amount: number; method: string; reference: string; date: string; description: string; signatureName?: string; signatureStoragePath?: string }, settings: SettingsData, userId: string) {
-  if (!Number.isFinite(input.amount) || input.amount <= 0) throw new Error('Enter a payment amount greater than zero.')
+export async function recordPayment(db: Firestore, input: { invoiceId: string; receiptId: string; amount: number; method: string; reference: string; date: string; description: string }, settings: SettingsData, userId: string) {
+  if (!input.invoiceId) throw new Error('Select the invoice this payment is for.')
+  if (!input.receiptId) throw new Error('Missing payment transaction identifier.')
+  if (!Number.isFinite(input.amount) || toCents(input.amount) <= 0) throw new Error('Enter a payment amount greater than zero.')
+
   const invoiceRef = doc(db, 'documents', input.invoiceId)
   const receiptRef = doc(db, 'documents', input.receiptId)
   const paymentRef = doc(db, 'payments', input.receiptId)
   const sequenceRef = doc(db, 'document_sequences', 'receipt')
 
+  // Pre-query existing payments for this invoice so we can verify every payment atomically inside the transaction
+  const existingPaymentsQuery = await getDocs(query(collection(db, 'payments'), where('invoiceId', '==', input.invoiceId)))
+  const existingPaymentIds = existingPaymentsQuery.docs.map(snapshot => snapshot.id)
+
   return runTransaction(db, async transaction => {
-    const [invoiceSnapshot, receiptSnapshot, paymentSnapshot, sequenceSnapshot] = await Promise.all([transaction.get(invoiceRef), transaction.get(receiptRef), transaction.get(paymentRef), transaction.get(sequenceRef)])
-    if (!invoiceSnapshot.exists() || invoiceSnapshot.data().documentType !== 'invoice') throw new Error('The selected invoice could not be found.')
-    if (receiptSnapshot.exists() || paymentSnapshot.exists()) throw new Error('This payment has already been recorded.')
+    const [invoiceSnapshot, receiptSnapshot, paymentSnapshot, sequenceSnapshot] = await Promise.all([
+      transaction.get(invoiceRef),
+      transaction.get(receiptRef),
+      transaction.get(paymentRef),
+      transaction.get(sequenceRef),
+    ])
+
+    if (!invoiceSnapshot.exists() || invoiceSnapshot.data().documentType !== 'invoice') {
+      throw new Error('The selected invoice could not be found.')
+    }
+    if (receiptSnapshot.exists() || paymentSnapshot.exists()) {
+      throw new Error('This payment has already been recorded.')
+    }
+
     const invoice = invoiceSnapshot.data()
-    if (['draft', 'cancelled', 'void'].includes(String(invoice.status))) throw new Error('Only an active issued invoice can receive a payment.')
-    const itemIds = Array.isArray(invoice.itemIds) ? invoice.itemIds.map(String) : []
-    const itemSnapshots = await Promise.all(itemIds.map(id => transaction.get(doc(db, 'documents', input.invoiceId, 'items', id))))
-    const items = itemSnapshots.filter(snapshot => snapshot.exists()).map(snapshot => mapItem(snapshot.id, snapshot.data() ?? {}))
-    const vatRegistered = invoice.vatRegistered === true
-    const vatRate = Number(invoice.vatRate ?? 0)
-    const vatInclusive = invoice.vatCalculationMethod === 'inclusive'
-    const total = getFinancials(items, vatRegistered, vatRate, vatInclusive).grandTotal
-    const previousPaid = Number(invoice.amountPaid ?? 0)
-    const balance = roundMoney(Math.max(0, total - previousPaid))
-    if (input.amount > balance) throw new Error(`Payment exceeds the remaining invoice balance of N$ ${balance.toFixed(2)}.`)
+    const invoiceDisplayStatus = displayStatus(invoice.status)
+
+    // Read existing payments and their linked receipts atomically to reconcile authoritative paid total
+    const existingPaymentSnaps = await Promise.all(
+      existingPaymentIds.map(id => transaction.get(doc(db, 'payments', id))),
+    )
+    const linkedReceiptSnaps = await Promise.all(
+      existingPaymentIds.map(id => transaction.get(doc(db, 'documents', id))),
+    )
+
+    let authoritativePaidCents = 0
+    existingPaymentSnaps.forEach((pSnap, idx) => {
+      if (!pSnap.exists()) return
+      const mapped = mapPayment(pSnap.id, pSnap.data())
+      if (!isPaymentRecordValid(mapped)) return
+      const rSnap = linkedReceiptSnaps[idx]
+      if (rSnap && rSnap.exists() && !isReceiptStatusValid(displayStatus(rSnap.data().status))) return
+      authoritativePaidCents += toCents(mapped.amountReceived)
+    })
+
+    // Determine authoritative invoice grand total (preferring historical issued snapshot to match Firestore rules)
+    let grandTotalCents: number
+    if (typeof invoice.grandTotal === 'number' && Number.isFinite(invoice.grandTotal) && invoice.grandTotal >= 0) {
+      grandTotalCents = toCents(invoice.grandTotal)
+    } else {
+      const itemIds = Array.isArray(invoice.itemIds) ? invoice.itemIds.map(String) : []
+      const itemSnapshots = await Promise.all(itemIds.map(id => transaction.get(doc(db, 'documents', input.invoiceId, 'items', id))))
+      const items = itemSnapshots.filter(snapshot => snapshot.exists()).map(snapshot => mapItem(snapshot.id, snapshot.data() ?? {}))
+      const vatRegistered = invoice.vatRegistered === true
+      const vatRate = Number(invoice.vatRate ?? 0)
+      const vatInclusive = invoice.vatCalculationMethod === 'inclusive'
+      grandTotalCents = calculateDocumentFinancials(items, { vatRegistered, vatRate, vatInclusive }).grandTotalCents
+    }
+
+    const storedPaidCents = toCents(Number(invoice.amountPaid ?? 0))
+    const previousPaidCents = Math.max(authoritativePaidCents, storedPaidCents)
+    const remainingBeforeCents = Math.max(0, grandTotalCents - previousPaidCents)
+
+    const { amountCents, method } = validatePaymentSubmission({
+      amount: input.amount,
+      method: input.method,
+      invoiceKind: 'Invoice',
+      invoiceStatus: invoiceDisplayStatus,
+      outstandingCents: remainingBeforeCents,
+      paymentId: input.receiptId,
+      existingPaymentIds: new Set(existingPaymentIds),
+    })
+
     const allocation = allocateSequence(sequenceSnapshot.data(), 'Receipt', settings)
     const paymentCustomer = (invoice.customerSnapshot ?? {}) as DocumentData
     const receiptItemId = crypto.randomUUID()
-    const paymentSubtotal = roundMoney(input.amount)
-    const paidTotal = roundMoney(previousPaid + input.amount)
-    const remaining = roundMoney(Math.max(0, total - paidTotal))
-    const updatedStatus = remaining <= 0 ? 'paid' : invoice.dueDate && String(invoice.dueDate) < input.date ? 'overdue' : 'partially_paid'
+    const paymentSubtotal = fromCents(amountCents)
+    const paidTotalCents = previousPaidCents + amountCents
+    const paidTotal = fromCents(paidTotalCents)
+    const remainingCents = Math.max(0, grandTotalCents - paidTotalCents)
+    const remaining = fromCents(remainingCents)
+
+    const resolvedAfter = calculateInvoiceStatusAndBalance({
+      rawStatus: invoiceDisplayStatus,
+      grandTotalCents,
+      paidCents: paidTotalCents,
+      dueDate: dateValue(invoice.dueDate),
+      asOfDate: input.date || getLocalDateString(),
+    })
+    const updatedStatus =
+      resolvedAfter.status === 'Paid'
+        ? 'paid'
+        : resolvedAfter.status === 'Overdue'
+          ? 'overdue'
+          : 'partially_paid'
+
     transaction.set(sequenceRef, { prefix: allocation.prefix, currentNumber: allocation.currentNumber, financialYear: allocation.financialYear, updatedAt: serverTimestamp() }, { merge: true })
     transaction.set(receiptRef, {
       documentNumber: allocation.documentNumber,
@@ -521,8 +678,10 @@ export async function recordPayment(db: Firestore, input: { invoiceId: string; r
       originalQuotationId: null,
       relatedInvoiceId: input.invoiceId,
       relatedInvoiceNumber: invoice.documentNumber,
+      paymentId: input.receiptId,
       subtotal: paymentSubtotal,
       discountTotal: 0,
+      taxableAmount: 0,
       vatTotal: 0,
       grandTotal: paymentSubtotal,
       amountPaid: paymentSubtotal,
@@ -531,19 +690,32 @@ export async function recordPayment(db: Firestore, input: { invoiceId: string; r
       notes: input.description,
       terms: '',
       currency: 'NAD',
+      currencySymbol: 'N$',
       createdBy: userId,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
       issuedAt: serverTimestamp(),
-      paymentMethod: input.method,
-      signatureName: input.signatureName ?? '',
-      signatureStoragePath: input.signatureStoragePath ?? null,
+      paymentMethod: method,
       vatRegistered: false,
       vatRate: 0,
       vatCalculationMethod: 'exclusive',
       itemIds: [receiptItemId],
     })
-    transaction.set(doc(db, 'documents', input.receiptId, 'items', receiptItemId), { description: input.description || `Payment for ${invoice.documentNumber}`, category: 'Payment', quantity: 1, unitPrice: paymentSubtotal, discount: 0, vatRate: 0, vatTreatment: 'exempt', netAmount: paymentSubtotal, vatAmount: 0, totalAmount: paymentSubtotal, itemOrder: 0 })
+    transaction.set(doc(db, 'documents', input.receiptId, 'items', receiptItemId), {
+      description: input.description || `Payment for ${invoice.documentNumber}`,
+      category: 'Payment',
+      quantity: 1,
+      unitPrice: paymentSubtotal,
+      discount: 0,
+      discountAmount: 0,
+      vatRate: 0,
+      vatTreatment: 'exempt',
+      netAmount: paymentSubtotal,
+      taxableAmount: 0,
+      vatAmount: 0,
+      totalAmount: paymentSubtotal,
+      itemOrder: 0,
+    })
     transaction.update(invoiceRef, { amountPaid: paidTotal, outstandingBalance: remaining, status: updatedStatus, updatedAt: serverTimestamp() })
     transaction.set(paymentRef, {
       paymentNumber: allocation.documentNumber,
@@ -552,7 +724,7 @@ export async function recordPayment(db: Firestore, input: { invoiceId: string; r
       customerId: invoice.customerId ?? null,
       customerName: String(paymentCustomer.customerName ?? ''),
       amountReceived: paymentSubtotal,
-      paymentMethod: input.method,
+      paymentMethod: method,
       paymentReference: input.reference,
       paymentDate: input.date,
       description: input.description,
@@ -576,14 +748,20 @@ export async function recordPayment(db: Firestore, input: { invoiceId: string; r
       status: 'Issued' as const,
       amountPaid: paymentSubtotal,
       reference: input.reference,
-      paymentMethod: input.method,
+      paymentMethod: method,
       relatedInvoice: input.invoiceId,
-      signatureName: input.signatureName ?? '',
-      signatureStoragePath: input.signatureStoragePath,
+      paymentId: input.receiptId,
       companySnapshot: mapSettings((invoice.companySnapshot ?? companySnapshot(settings)) as DocumentData),
       vatRegistered: false,
       vatRate: 0,
       vatInclusive: false,
+      financialSnapshot: {
+        subtotal: paymentSubtotal,
+        discountTotal: 0,
+        taxableAmount: 0,
+        vatTotal: 0,
+        grandTotal: paymentSubtotal,
+      },
     }
   })
 }

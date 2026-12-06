@@ -1,5 +1,10 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
+  allowedDevOrigins: [
+    '**.run.app',
+    '**.googleusercontent.com',
+    '**.google.com',
+  ],
   typescript: {
     ignoreBuildErrors: true,
   },
