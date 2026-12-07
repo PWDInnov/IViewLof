@@ -181,10 +181,15 @@ button { color: inherit; cursor: pointer; }
 .eye-mark { color: var(--gold); font-size: 18px; margin-right: 7px; }
 .preview-expand { display: none; border: 0; background: transparent; }
 .paper-preview { display: flex; flex-direction: column; flex: 1; min-height: 490px; padding: 12px 14px 9px; border: 1px solid var(--line); border-radius: 8px; background: var(--white); box-shadow: 0 2px 8px rgb(16 42 76 / 7%); color: #171717; font-family: Arial, sans-serif; }
-.paper-brand-banner { display: flex; flex-direction: column; gap: 6px; padding-bottom: 8px; border-bottom: 2px solid var(--gold); }
-.paper-brand-large { width: 100%; height: auto; aspect-ratio: 1772 / 760; flex: 0 0 auto; background: var(--white); }
+.paper-brand-banner { flex: 0 0 auto; display: flex; flex-direction: column; gap: 6px; padding-bottom: 8px; border-bottom: 2px solid var(--gold); }
+.paper-brand-large { position: relative; width: 100%; max-width: 520px; margin: 0 auto; flex: 0 0 auto; background: var(--white); }
+.paper-brand-large img { display: block; width: 100%; height: auto; aspect-ratio: 1772 / 760; object-fit: contain; object-position: center; }
 .paper-company-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 3px 12px; color: var(--ink); font-size: 8px; }
 .paper-company-strip strong { flex: 0 0 100%; color: var(--navy); font-size: 10px; }
+.paper-brand-banner-building { position: relative; overflow: hidden; isolation: isolate; background: var(--white); }
+.paper-header-building { position: absolute; inset: 0; display: block; width: 100%; height: 100%; max-width: none; object-fit: cover; object-position: center 34%; opacity: .24; pointer-events: none; z-index: 0; }
+.paper-brand-banner-building .paper-brand-large { z-index: 1; background: transparent; mix-blend-mode: multiply; }
+.paper-brand-banner-building .paper-company-strip { position: relative; z-index: 2; }
 .paper-parties { display: grid; grid-template-columns: 1fr 1fr; gap: 9px; margin: 9px 0 7px; }
 .paper-title-row { display: flex; flex-direction: column; align-items: flex-start; justify-content: flex-start; gap: 5px; min-width: 0; margin: 0; padding: 8px; border-radius: 6px; background: var(--surface); }
 .paper-title-row h3 { min-width: 0; margin: 0; padding: 0; color: var(--navy); background: transparent; font-size: 9px; letter-spacing: .06em; }
@@ -297,6 +302,7 @@ button { color: inherit; cursor: pointer; }
   .workspace-grid { grid-template-columns: minmax(270px, .9fr) minmax(440px, 1.5fr); }
   .preview-panel { grid-column: 1 / -1; }
   .paper-preview { min-height: 450px; }
+  .paper-header-building { object-position: center 44%; }
   .brand-crop-small { width: 260px; height: 112px; }
   .preview-actions { flex-wrap: nowrap; }
 }
@@ -352,6 +358,7 @@ button { color: inherit; cursor: pointer; }
   .preview-expand { display: block; }
   .paper-preview { display: none; min-height: 510px; padding: 10px; }
   .preview-expanded .paper-preview { display: flex; }
+  .paper-header-building { object-position: center 34%; }
   .brand-crop-small { width: 175px; height: 82px; }
   .company-contact { font-size: 8px; }
   .company-contact strong { font-size: 9px; }
@@ -373,5 +380,8 @@ button { color: inherit; cursor: pointer; }
   .workspace-grid { display: block; padding: 0; }
   .preview-panel { border: 0; box-shadow: none; padding: 0; }
   .paper-preview { display: flex !important; min-height: 0; height: 277mm; border: 0; box-shadow: none; }
+  .paper-brand-large { max-width: none; }
+  .paper-brand-banner-building { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .paper-header-building { object-position: center 34%; }
   @page { size: A4 portrait; margin: 8mm; }
 }

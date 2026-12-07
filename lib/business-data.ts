@@ -23,6 +23,7 @@ import {
   type FinancialSnapshot,
   type PaymentRecord,
 } from '@/lib/financial-engine'
+import { customerSnapshotsMatch, hasValidCustomerSnapshot } from '@/lib/receipt-customer'
 
 export type BusinessState = {
   docs: BusinessDoc[]
@@ -94,6 +95,8 @@ const companySnapshot = (settings: SettingsData) => ({
   quotationSequence: settings.quotationSequence,
   receiptSequence: settings.receiptSequence,
   stampStoragePath: settings.stampStoragePath,
+  signatureName: settings.signatureName,
+  signatureStoragePath: settings.signatureStoragePath,
 })
 const mapCustomer = (id: string, data: DocumentData): Customer => ({
   id,
@@ -141,6 +144,8 @@ const mapSettings = (data: DocumentData): SettingsData => ({
   quotationSequence: Number(data.quotationSequence ?? 1),
   receiptSequence: Number(data.receiptSequence ?? 1),
   stampStoragePath: String(data.stampStoragePath ?? '/company-stamp.png'),
+  signatureName: String(data.signatureName ?? ''),
+  signatureStoragePath: String(data.signatureStoragePath ?? ''),
 })
 const mapPayment = (id: string, data: DocumentData): PaymentRecord => ({
   id,
@@ -445,7 +450,14 @@ export async function saveCompanySettings(db: Firestore, settings: SettingsData,
   if (!Number.isFinite(settings.vatRate) || settings.vatRate < 0 || settings.vatRate > 100) throw new Error('VAT rate must be between 0 and 100 percent.')
   const stampCheck = resolveExternalImageUrl(settings.stampStoragePath)
   if (settings.stampStoragePath.trim() && stampCheck.error) throw new Error(stampCheck.error)
-  const sanitizedSettings: SettingsData = { ...settings, stampStoragePath: settings.stampStoragePath.trim() }
+  const signatureCheck = resolveExternalImageUrl(settings.signatureStoragePath)
+  if (settings.signatureStoragePath.trim() && signatureCheck.error) throw new Error(signatureCheck.error)
+  const sanitizedSettings: SettingsData = {
+    ...settings,
+    stampStoragePath: settings.stampStoragePath.trim(),
+    signatureName: settings.signatureName.trim(),
+    signatureStoragePath: settings.signatureStoragePath.trim(),
+  }
   const ref = doc(db, 'company_settings', 'main')
   await runTransaction(db, async transaction => {
     const existing = await transaction.get(ref)
@@ -521,7 +533,8 @@ export async function saveDocument(db: Firestore, input: BusinessDoc, settings: 
   if (!input.customer.name.trim()) throw new Error('Add a customer name before saving.')
   validateLineItems(input.items)
   validateVatConfiguration(input.vatRegistered, input.vatRate)
-  const cleanSignatureLink = (input.signatureStoragePath ?? '').trim()
+  const effectiveSignatureName = settings.signatureName.trim() || (input.signatureName ?? '').trim()
+  const cleanSignatureLink = settings.signatureStoragePath.trim() || (input.signatureStoragePath ?? '').trim()
   if (cleanSignatureLink) {
     const signatureCheck = resolveExternalImageUrl(cleanSignatureLink)
     if (signatureCheck.error) throw new Error(signatureCheck.error)
@@ -623,7 +636,7 @@ export async function saveDocument(db: Firestore, input: BusinessDoc, settings: 
       updatedAt: serverTimestamp(),
       issuedAt: issue ? existing?.issuedAt ?? serverTimestamp() : existing?.issuedAt ?? null,
       paymentMethod: input.paymentMethod ?? null,
-      signatureName: input.signatureName ?? '',
+      signatureName: effectiveSignatureName,
       signatureStoragePath: cleanSignatureLink || null,
       vatRegistered: input.vatRegistered,
       vatRate: effectiveVatRate,
@@ -638,6 +651,8 @@ export async function saveDocument(db: Firestore, input: BusinessDoc, settings: 
       number,
       status: displayStatus(finalStatus),
       amountPaid: 0,
+      signatureName: effectiveSignatureName,
+      signatureStoragePath: cleanSignatureLink || undefined,
       vatRate: effectiveVatRate,
       companySnapshot: snapshotSettings,
       financialSnapshot: issue
@@ -666,11 +681,12 @@ export async function updateQuotationStatus(db: Firestore, quotationId: string, 
   })
 }
 
-export async function recordPayment(db: Firestore, input: { invoiceId: string; receiptId: string; amount: number; method: string; reference: string; date: string; description: string; signatureName?: string; signatureStoragePath?: string }, settings: SettingsData, userId: string) {
+export async function recordPayment(db: Firestore, input: { invoiceId: string; receiptId: string; amount: number; method: string; reference: string; date: string; description: string; signatureName?: string; signatureStoragePath?: string; expectedCustomer?: Customer }, settings: SettingsData, userId: string) {
   if (!input.invoiceId) throw new Error('Select the invoice this payment is for.')
   if (!input.receiptId) throw new Error('Missing payment transaction identifier.')
   if (!Number.isFinite(input.amount) || toCents(input.amount) <= 0) throw new Error('Enter a payment amount greater than zero.')
-  const cleanSignatureLink = (input.signatureStoragePath ?? '').trim()
+  const effectiveSignatureName = (input.signatureName ?? '').trim() || settings.signatureName.trim()
+  const cleanSignatureLink = (input.signatureStoragePath ?? '').trim() || settings.signatureStoragePath.trim()
   if (cleanSignatureLink) {
     const signatureCheck = resolveExternalImageUrl(cleanSignatureLink)
     if (signatureCheck.error) throw new Error(signatureCheck.error)
@@ -751,6 +767,13 @@ export async function recordPayment(db: Firestore, input: { invoiceId: string; r
 
     const allocation = allocateSequence(sequenceSnapshot.data(), 'Receipt', settings)
     const paymentCustomer = (invoice.customerSnapshot ?? {}) as DocumentData
+    const mappedInvoiceCustomer = mapCustomer(String(invoice.customerId ?? ''), paymentCustomer)
+    if (!hasValidCustomerSnapshot(mappedInvoiceCustomer)) {
+      throw new Error('Customer information for the selected invoice could not be retrieved.')
+    }
+    if (input.expectedCustomer && !customerSnapshotsMatch(input.expectedCustomer, mappedInvoiceCustomer)) {
+      throw new Error('Receipt customer details do not match the selected invoice. Re-select the invoice and try again.')
+    }
     const receiptItemId = crypto.randomUUID()
     const paymentSubtotal = fromCents(amountCents)
     const paidTotalCents = previousPaidCents + amountCents
@@ -804,7 +827,7 @@ export async function recordPayment(db: Firestore, input: { invoiceId: string; r
       updatedAt: serverTimestamp(),
       issuedAt: serverTimestamp(),
       paymentMethod: method,
-      signatureName: input.signatureName ?? '',
+      signatureName: effectiveSignatureName,
       signatureStoragePath: cleanSignatureLink || null,
       vatRegistered: false,
       vatRate: 0,
@@ -852,7 +875,7 @@ export async function recordPayment(db: Firestore, input: { invoiceId: string; r
       number: allocation.documentNumber,
       date: input.date,
       dueDate: '',
-      customer: mapCustomer(String(invoice.customerId ?? ''), paymentCustomer),
+      customer: mappedInvoiceCustomer,
       items: [{ id: receiptItemId, description: input.description || `Payment for ${invoice.documentNumber}`, quantity: 1, unitPrice: paymentSubtotal, discount: 0, vat: false }],
       notes: input.description,
       status: 'Issued' as const,
@@ -861,7 +884,7 @@ export async function recordPayment(db: Firestore, input: { invoiceId: string; r
       paymentMethod: method,
       relatedInvoice: input.invoiceId,
       paymentId: input.receiptId,
-      signatureName: input.signatureName ?? '',
+      signatureName: effectiveSignatureName,
       signatureStoragePath: cleanSignatureLink || undefined,
       companySnapshot: mapSettings((invoice.companySnapshot ?? companySnapshot(settings)) as DocumentData),
       vatRegistered: false,
