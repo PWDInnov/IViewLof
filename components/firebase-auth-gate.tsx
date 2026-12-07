@@ -119,7 +119,11 @@ export function FirebaseAuthGate({ children }: { children: ReactNode }) {
     } catch (error) {
       const code = typeof error === 'object' && error && 'code' in error ? String(error.code) : ''
       const message = error instanceof Error ? error.message : ''
-      setAuthError(message.startsWith('Enter your') ? message : code.includes('invalid-credential') || code.includes('wrong-password') || code.includes('user-not-found') ? 'Email or password is incorrect.' : code.includes('too-many-requests') ? 'Too many attempts. Please wait and try again.' : code.includes('network-request-failed') ? 'Network unavailable. Check your connection and try again.' : code.includes('operation-not-allowed') ? 'Email and password sign-in is not enabled in this Firebase project.' : code.includes('invalid-api-key') ? 'The Firebase web API key is invalid. Check the project configuration.' : 'Could not complete sign-in. Check your details and try again.')
+      const isConfigIssue = code.includes('operation-not-allowed') || code.includes('invalid-api-key')
+      if (isConfigIssue) {
+        console.error('[Auth]', 'signIn', { code: code || 'unknown' })
+      }
+      setAuthError(message.startsWith('Enter your') ? message : code.includes('invalid-credential') || code.includes('wrong-password') || code.includes('user-not-found') ? 'Email or password is incorrect.' : code.includes('too-many-requests') ? 'Too many attempts. Please wait and try again.' : code.includes('network-request-failed') ? 'Network unavailable. Check your connection and try again.' : isConfigIssue ? 'Sign-in is temporarily unavailable. Please contact your administrator.' : 'Could not complete sign-in. Check your details and try again.')
     } finally {
       setBusy(false)
     }
@@ -127,8 +131,8 @@ export function FirebaseAuthGate({ children }: { children: ReactNode }) {
 
   if (state === 'authorized' && user && profile) return <>{children}</>
   if (state === 'loading') return <main className="auth-screen"><div className="auth-card auth-loading"><span className="auth-spinner"/><p>Checking administrator access…</p></div></main>
-  if (state === 'error') return <main className="auth-screen"><div className="auth-card"><h1>Business Manager</h1><p>Firebase configuration or database access is unavailable. Check the Firebase project configuration and Firestore security rules.</p></div></main>
-  if (state === 'unauthorized' && user) return <main className="auth-screen"><div className="auth-card"><h1>Administrator access required</h1><p>The Firebase project owner must create or activate <code>users/{user.uid}</code> with <code>role: administrator</code> and <code>active: true</code>.</p><button className="primary-action auth-submit" onClick={() => services && signOut(services.auth)}>Sign out</button></div></main>
+  if (state === 'error') return <main className="auth-screen"><div className="auth-card"><h1>Business Manager</h1><p>The portal is temporarily unavailable. Please try again later or contact your administrator.</p></div></main>
+  if (state === 'unauthorized' && user) return <main className="auth-screen"><div className="auth-card"><h1>Administrator access required</h1><p>Your account does not have permission to access this portal. Please contact your company administrator for assistance.</p><button className="primary-action auth-submit" onClick={() => services && signOut(services.auth)}>Sign out</button></div></main>
 
   return <main className="auth-screen">
     <section className="auth-card" aria-labelledby="auth-title">
@@ -143,7 +147,7 @@ export function FirebaseAuthGate({ children }: { children: ReactNode }) {
         <button className="primary-action auth-submit" type="submit" disabled={busy}>{busy ? 'Please wait…' : resetMode ? 'Send reset email' : 'Sign in'}</button>
       </form>
       <button className="auth-link" onClick={() => { setResetMode(value => !value); setAuthError('') }}>{resetMode ? 'Back to sign in' : 'Forgot password?'}</button>
-      <p className="auth-footnote">Administrator accounts are managed by the Firebase project owner. Public registration is disabled.</p>
+      <p className="auth-footnote">This portal is restricted to authorized users only.</p>
     </section>
   </main>
 }

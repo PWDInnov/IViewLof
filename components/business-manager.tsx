@@ -29,6 +29,7 @@ import {
   validateReceiptCustomerLinkage,
 } from '@/lib/receipt-customer'
 import { renderBusinessDocumentPdf } from '@/lib/pdf-layout'
+import { toSafeUserError } from '@/lib/safe-error'
 import {
   CalendarDays, Check, ChevronDown, Clock3, Coins, Download, FileCheck2, FilePlus2,
   FileText, History, Landmark, Mail, MapPin, Menu, MoreHorizontal, Plus, Printer,
@@ -281,9 +282,9 @@ export function BusinessManager() {
       setCurrent(saved)
       setDocs(previous => previous.some(doc => doc.id === saved.id) ? previous.map(doc => doc.id === saved.id ? saved : doc) : [saved, ...previous])
       await cloud.mutate()
-      setNotice(issue ? `${saved.kind} ${saved.number} issued and saved to Firestore.` : `Draft ${saved.number} saved to Firestore.`)
+      setNotice(issue ? `${saved.kind} ${saved.number} issued and saved.` : `Draft ${saved.number} saved.`)
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Could not save this document to Firestore.')
+      setNotice(toSafeUserError(error, 'Unable to save your document. Please try again.', 'saveDocument'))
     } finally { setSaving(false) }
   }
   async function saveCustomer() {
@@ -298,9 +299,9 @@ export function BusinessManager() {
       setCustomers(previous => previous.some(item => item.id === saved.id) ? previous.map(item => item.id === saved.id ? saved : item) : [saved, ...previous])
       updateCurrent({ customer: saved })
       await cloud.mutate()
-      setNotice(`${saved.name} saved to the Firestore customer directory.`)
+      setNotice(`${saved.name} saved to the customer directory.`)
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Could not save the customer.')
+      setNotice(toSafeUserError(error, 'Unable to save customer details. Please try again.', 'saveCustomer'))
     } finally { setSaving(false) }
   }
   function openPaymentModal() {
@@ -315,7 +316,7 @@ export function BusinessManager() {
       })
       setShowPayment(true)
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Select an eligible invoice before recording a payment.')
+      setNotice(toSafeUserError(error, 'Select an eligible invoice before recording a payment.', 'openPaymentModal'))
     }
   }
   async function createReceipt() {
@@ -342,7 +343,7 @@ export function BusinessManager() {
         existingPaymentIds: new Set(payments.map(p => p.id)),
       })
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Enter a valid payment amount.')
+      setNotice(toSafeUserError(error, 'Enter a valid payment amount.', 'validatePayment'))
       return
     }
     setSaving(true)
@@ -350,9 +351,9 @@ export function BusinessManager() {
       const receipt = await recordPayment(db, { invoiceId: invoice.id, receiptId: current.id, amount, method: paymentMethod, reference: current.reference, date: getLocalDateString(), description: current.notes || `Payment for ${invoice.number}`, signatureName: effectiveSignatureName, signatureStoragePath: effectiveSignaturePath, expectedCustomer: current.customer }, settings, user.uid)
       setCurrent(receipt); setShowPayment(false); setPaymentAmount('')
       await cloud.mutate()
-      setNotice(`Receipt ${receipt.number} and payment saved to Firestore.`)
+      setNotice(`Receipt ${receipt.number} and payment saved.`)
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Could not record this payment.')
+      setNotice(toSafeUserError(error, 'Unable to record this payment. Please try again.', 'recordPayment'))
     } finally { setSaving(false) }
   }
   async function markQuoteAccepted() {
@@ -364,9 +365,9 @@ export function BusinessManager() {
       setCurrent(accepted)
       setDocs(previous => previous.map(doc => doc.id === accepted.id ? accepted : doc))
       await cloud.mutate()
-      setNotice(`Quotation ${current.number} marked accepted in Firestore.`)
+      setNotice(`Quotation ${current.number} marked as accepted.`)
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Could not update quotation status.')
+      setNotice(toSafeUserError(error, 'Unable to update quotation status. Please try again.', 'updateQuotationStatus'))
     } finally { setSaving(false) }
   }
   function convertQuote() {
@@ -403,7 +404,7 @@ export function BusinessManager() {
     const kind = current.kind
     setCustomerSelect(false)
     setCurrent({ id: crypto.randomUUID(), kind, number: '', date: getLocalDateString(), dueDate: '', relatedInvoice: '', customer: cloneCustomerSnapshot(emptyCustomer), items: [newItem()], notes: '', status: 'Draft', amountPaid: 0, reference: '', signatureName: '', signatureStoragePath: undefined, vatRegistered: settings.vatRegistered, vatRate: settings.vatRate, vatInclusive: settings.vatInclusive })
-    setNotice('Started a new document. Firestore assigns its number when saved.')
+    setNotice('Started a new document. A document number will be assigned when saved.')
   }
   async function commitSettings() {
     setSaving(true)
@@ -413,9 +414,9 @@ export function BusinessManager() {
       if (current.status === 'Draft') updateCurrent({ signatureName: settings.signatureName, signatureStoragePath: settings.signatureStoragePath, ...(current.companySnapshot ? { companySnapshot: { ...current.companySnapshot, stampStoragePath: settings.stampStoragePath, signatureName: settings.signatureName, signatureStoragePath: settings.signatureStoragePath } } : {}) })
       await cloud.mutate()
       setShowSettings(false)
-      setNotice('Company settings saved to Firestore.')
+      setNotice('Company settings saved.')
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Could not save company settings.')
+      setNotice(toSafeUserError(error, 'Unable to save company settings. Please try again.', 'saveCompanySettings'))
     } finally { setSaving(false) }
   }
   async function commitService() {
@@ -426,9 +427,9 @@ export function BusinessManager() {
       setServices(previous => previous.some(item => item.id === saved.id) ? previous.map(item => item.id === saved.id ? saved : item) : [saved, ...previous])
       await cloud.mutate()
       setServiceDraft(null)
-      setNotice(`${saved.name} saved to the Firestore service catalogue.`)
+      setNotice(`${saved.name} saved to the service catalogue.`)
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Could not save this service.')
+      setNotice(toSafeUserError(error, 'Unable to save this service. Please try again.', 'saveService'))
     } finally { setSaving(false) }
   }
   async function toggleService(service: ServiceRecord) {
@@ -438,7 +439,7 @@ export function BusinessManager() {
       setServices(previous => previous.map(item => item.id === service.id ? { ...item, active: !item.active } : item))
       await cloud.mutate()
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Could not update this service.')
+      setNotice(toSafeUserError(error, 'Unable to update this service. Please try again.', 'toggleService'))
     } finally { setSaving(false) }
   }
   async function removeCompanyStamp() {
@@ -449,9 +450,9 @@ export function BusinessManager() {
       setSettings(nextSettings)
       if (current.status === 'Draft' && current.companySnapshot) updateCurrent({ companySnapshot: { ...current.companySnapshot, stampStoragePath: '' } })
       await cloud.mutate()
-      setNotice('Company stamp removed from new documents. Historical documents keep their snapshot.')
+      setNotice('Company stamp removed from new documents. Previously issued documents remain unchanged.')
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Could not update the company stamp.')
+      setNotice(toSafeUserError(error, 'Unable to update the company stamp. Please try again.', 'removeCompanyStamp'))
     } finally { setSaving(false) }
   }
   async function removeCompanySignature() {
@@ -462,13 +463,13 @@ export function BusinessManager() {
       setSettings(nextSettings)
       if (current.status === 'Draft') updateCurrent({ signatureStoragePath: '', ...(current.companySnapshot ? { companySnapshot: { ...current.companySnapshot, signatureStoragePath: '' } } : {}) })
       await cloud.mutate()
-      setNotice('Company signature removed from new documents. Historical documents keep their snapshot.')
+      setNotice('Company signature removed from new documents. Previously issued documents remain unchanged.')
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : 'Could not update the company signature.')
+      setNotice(toSafeUserError(error, 'Unable to update the company signature. Please try again.', 'removeCompanySignature'))
     } finally { setSaving(false) }
   }
   async function downloadPdf() {
-    if (!current.number) { setNotice('Save the document first so Firestore can assign its permanent number before PDF export.'); return }
+    if (!current.number) { setNotice('Save the document first to assign its permanent number before exporting to PDF.'); return }
 
     const pdf = new jsPDF({ unit: 'mm', format: 'a4' })
     const includeHeaderBuilding = current.kind === 'Invoice' || current.kind === 'Quotation'
@@ -546,14 +547,14 @@ export function BusinessManager() {
     void downloadPdf().then(() => setNotice('PDF downloaded. Attach it to a message to share.'))
   }
 
-  if (cloud.isLoading && !cloud.data) return <main className="manager-shell cloud-loading"><p>Loading secure business records from Firebase…</p></main>
+  if (cloud.isLoading && !cloud.data) return <main className="manager-shell cloud-loading"><p>Loading business records…</p></main>
 
   return <main className="manager-shell">
     <header className="topbar">
       <div className="header-brand"><BrandLogo /><span className="header-divider" /><div><h1>Business Manager</h1><p>Invoices <i/> Quotations <i/> Receipts <i/> Customers <i/> Services</p></div></div>
       <div className="header-actions"><div className="today"><CalendarDays size={20}/><span>{new Date().toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' })}</span></div><button className="top-button" onClick={() => setShowSettings(true)}><Settings size={17}/> Settings</button><button className="admin-button" aria-label="Sign out of the administrator account" onClick={() => { void signOut(auth).catch(() => setNotice('Could not sign out. Try again.')) }}><span className="avatar">A</span><span>Administrator</span><ChevronDown size={15}/></button></div>
     </header>
-    <div className="demo-banner"><span>FIRESTORE</span>{cloud.error ? 'Cloud data could not be loaded. Check Firestore and its security rules.' : 'Business records sync to the Independence View Loft Firebase project.'}</div>
+    <div className="demo-banner"><span>{cloud.error ? 'NOTICE' : 'STATUS'}</span>{cloud.error ? 'Unable to load your business records. Please check your connection and try again.' : 'Your business records are securely synchronized.'}</div>
     <section className="stats-row" aria-label="Business summary">
       <StatCard icon={<FileText/>} title="Invoices" count={liveStats.issuedInvoiceCount} label="Total Value" value={money(liveStats.issuedInvoiceValue)} foot={<><b>Paid:</b> {liveStats.paidInvoiceCount}<em> · </em><strong>Unpaid:</strong> {liveStats.openInvoiceCount}</>} />
       <StatCard gold icon={<FileCheck2/>} title="Quotations" count={liveStats.issuedQuotationCount} label="Total Quoted" value={money(liveStats.quotedValue)} foot={<><b>Accepted:</b> {liveStats.acceptedQuotationCount}<em> · </em>Pending: {liveStats.pendingQuotationCount}</>} />
@@ -594,8 +595,8 @@ export function BusinessManager() {
     </section>
     {notice && <div className="toast-message" role="status">{notice}<button onClick={() => setNotice('')} aria-label="Dismiss notification"><X size={15}/></button></div>}
     {showServices && <div className="modal-backdrop" onClick={event => { if (event.target === event.currentTarget) { setShowServices(false); setServiceDraft(null) } }}><section className="modal-card settings-modal" role="dialog" aria-modal="true" aria-labelledby="services-title"><div className="modal-header"><div><h2 id="services-title">Service Catalogue</h2><p>Manage service names, categories, default prices and VAT treatment.</p></div><button className="icon-button" onClick={() => { setShowServices(false); setServiceDraft(null) }} aria-label="Close services"><X/></button></div><div className="settings-scroll">{serviceDraft && <div className="service-edit-form"><h3>{serviceDraft.id ? 'Edit service' : 'Add service'}</h3><div className="form-grid"><Field label="Service name" value={serviceDraft.name} onChange={value => setServiceDraft(draft => draft ? { ...draft, name: value } : draft)}/><Field label="Category" value={serviceDraft.category} onChange={value => setServiceDraft(draft => draft ? { ...draft, category: value } : draft)}/><Field label="Description" value={serviceDraft.description} onChange={value => setServiceDraft(draft => draft ? { ...draft, description: value } : draft)}/><Field label="Default price (N$)" type="number" value={serviceDraft.defaultPrice} onChange={value => setServiceDraft(draft => draft ? { ...draft, defaultPrice: parseNonNegativeInput(value) } : draft)}/><label className="field"><span>VAT treatment</span><select value={serviceDraft.vatTreatment} onChange={event => setServiceDraft(draft => draft ? { ...draft, vatTreatment: event.target.value === 'exempt' ? 'exempt' : 'taxable' } : draft)}><option value="taxable">Taxable</option><option value="exempt">Exempt</option></select></label></div><div className="service-form-actions"><button className="action-outline" onClick={() => setServiceDraft(null)}>Cancel</button><button className="primary-action" onClick={commitService} disabled={saving}>Save Service</button></div></div>}<div className="service-admin-list">{services.map(service => <div key={service.id} className="service-admin-row"><span><b>{service.name}</b><small>{service.category} · {money(service.defaultPrice)} · {service.vatTreatment}</small></span><button className="outline-gold" onClick={() => setServiceDraft(service)}>Edit</button><button className="action-outline" onClick={() => void toggleService(service)} disabled={saving}>{service.active ? 'Deactivate' : 'Activate'}</button></div>)}</div></div><div className="modal-footer"><button className="outline-gold" onClick={() => setServiceDraft({ id: '', name: '', category: 'Other Services', description: '', defaultPrice: 0, vatTreatment: 'taxable', active: true })}><Plus size={15}/> Add Service</button><button className="primary-action" onClick={() => { setShowServices(false); setServiceDraft(null) }}>Done</button></div></section></div>}
-    {showSettings && <div className="modal-backdrop" onClick={event => { if (event.target === event.currentTarget) setShowSettings(false) }}><section className="modal-card settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title"><div className="modal-header"><div><h2 id="settings-title">Company Settings</h2><p>These details appear on newly created documents.</p></div><button className="icon-button" onClick={() => setShowSettings(false)} aria-label="Close settings"><X/></button></div><div className="settings-scroll"><h3>Company information</h3><div className="form-grid"><SettingField label="Business name" field="businessName" settings={settings} setSettings={setSettings}/><SettingField label="Trading name" field="tradingName" settings={settings} setSettings={setSettings}/><SettingField label="Physical address" field="address" settings={settings} setSettings={setSettings}/><SettingField label="Postal address" field="postalAddress" settings={settings} setSettings={setSettings}/><SettingField label="Telephone" field="phone" settings={settings} setSettings={setSettings}/><SettingField label="Email" field="email" settings={settings} setSettings={setSettings}/><SettingField label="Website" field="website" settings={settings} setSettings={setSettings}/><SettingField label="Registration number" field="registration" settings={settings} setSettings={setSettings}/><SettingField label="VAT number" field="vatNumber" settings={settings} setSettings={setSettings}/></div><Field label="Company stamp image link (Dropbox, URL, or /company-stamp.png)" type="url" value={settings.stampStoragePath} onChange={value => setSettings({ ...settings, stampStoragePath: value })} placeholder="/company-stamp.png or https://www.dropbox.com/..." disabled={saving}/>{settingsStampImage.url && <div className="stamp-settings-preview"><img src={settingsStampImage.url} alt="Current company stamp" referrerPolicy="no-referrer" onError={settingsStampImage.onError} onLoad={settingsStampImage.onLoad}/><button className="action-outline" onClick={removeCompanyStamp} disabled={saving}>Remove stamp</button></div>}{settingsStampImage.usedFallback && <p className="storage-warning" role="status">The stamp link could not be loaded. The default stamp is shown as a fallback.</p>}{settingsStampImage.error && !settingsStampImage.usedFallback && <p className="storage-warning" role="status">{settingsStampImage.error}</p>}<h3>Signature</h3><div className="form-grid"><Field label="Signatory name" value={settings.signatureName} onChange={value => setSettings({ ...settings, signatureName: value })} placeholder="Authorized representative" disabled={saving}/><Field label="Signature image link (Dropbox or URL)" type="url" value={settings.signatureStoragePath} onChange={value => setSettings({ ...settings, signatureStoragePath: value })} placeholder="https://www.dropbox.com/..." disabled={saving}/></div>{settingsSignatureImage.url && <div className="stamp-settings-preview"><img src={settingsSignatureImage.url} alt="Current signature" referrerPolicy="no-referrer" onError={settingsSignatureImage.onError} onLoad={settingsSignatureImage.onLoad}/><button className="action-outline" onClick={removeCompanySignature} disabled={saving}>Remove signature</button></div>}{settingsSignatureImage.error && settings.signatureStoragePath.trim() && <p className="storage-warning" role="status">{settingsSignatureImage.error}</p>}<h3>Banking information</h3><div className="form-grid"><SettingField label="Account name" field="accountName" settings={settings} setSettings={setSettings}/><SettingField label="Bank" field="bank" settings={settings} setSettings={setSettings}/><SettingField label="Account number" field="accountNumber" settings={settings} setSettings={setSettings}/><SettingField label="Branch" field="branch" settings={settings} setSettings={setSettings}/><SettingField label="Branch code" field="branchCode" settings={settings} setSettings={setSettings}/><SettingField label="SWIFT code" field="swift" settings={settings} setSettings={setSettings}/></div><h3>Tax &amp; payment terms</h3><label className="toggle-row" htmlFor="vat-registered"><input id="vat-registered" type="checkbox" checked={settings.vatRegistered} onChange={event => setSettings({ ...settings, vatRegistered: event.target.checked })}/> VAT registered</label><div className="form-grid"><Field label="VAT rate (%)" type="number" value={settings.vatRate} onChange={value => setSettings({ ...settings, vatRate: Math.min(100, parseNonNegativeInput(value)) })}/><label className="field"><span>Pricing method</span><select value={settings.vatInclusive ? 'inclusive' : 'exclusive'} onChange={event => setSettings({ ...settings, vatInclusive: event.target.value === 'inclusive' })}><option value="exclusive">VAT exclusive</option><option value="inclusive">VAT inclusive</option></select></label><Field label="Default payment terms" value={settings.paymentTerms} onChange={value => setSettings({ ...settings, paymentTerms: value })}/></div><h3>Document numbering</h3><div className="form-grid"><SettingField label="Invoice prefix" field="invoicePrefix" settings={settings} setSettings={setSettings}/><SettingField label="Quotation prefix" field="quotationPrefix" settings={settings} setSettings={setSettings}/><SettingField label="Receipt prefix" field="receiptPrefix" settings={settings} setSettings={setSettings}/><Field label="Invoice starting sequence" type="number" value={settings.invoiceSequence} onChange={value => setSettings({ ...settings, invoiceSequence: Math.max(1, parseNonNegativeInput(value)) })}/><Field label="Quotation starting sequence" type="number" value={settings.quotationSequence} onChange={value => setSettings({ ...settings, quotationSequence: Math.max(1, parseNonNegativeInput(value)) })}/><Field label="Receipt starting sequence" type="number" value={settings.receiptSequence} onChange={value => setSettings({ ...settings, receiptSequence: Math.max(1, parseNonNegativeInput(value)) })}/></div><p className="local-note">Settings and documents are stored only in this browser. Add no real banking data to shared devices.</p></div><div className="modal-footer"><button className="primary-action" onClick={commitSettings} disabled={saving}>Save Settings</button></div></section></div>}
-    {showCustomers && <div className="modal-backdrop" onClick={event => { if (event.target === event.currentTarget) setShowCustomers(false) }}><section className="modal-card customer-modal" role="dialog" aria-modal="true" aria-labelledby="customers-title"><div className="modal-header"><div><h2 id="customers-title">Customer Directory</h2><p>{customers.length} customers in the Firestore directory</p></div><button className="icon-button" onClick={() => setShowCustomers(false)} aria-label="Close directory"><X/></button></div><label className="search-box customer-directory-search"><Search size={16}/><input aria-label="Search customers" value={customerSearch} onChange={event => setCustomerSearch(event.target.value)} placeholder="Search customers by name, company or email…" /></label><div className="customer-directory-list">{matchingCustomers.length ? matchingCustomers.map(customer => { const customerDocs = docs.filter(doc => doc.customer.id ? doc.customer.id === customer.id : doc.customer.name === customer.name); const customerInvoices = customerDocs.map(doc => reconciliation.byId.get(doc.id)).filter((rec): rec is NonNullable<typeof rec> => Boolean(rec && rec.kind === 'Invoice' && rec.isActiveIssued)); const invoicedCents = customerInvoices.reduce((sum, rec) => sum + rec.financials.grandTotalCents, 0); const receivedCents = customerInvoices.reduce((sum, rec) => sum + rec.amountPaidCents, 0); const outstandingCents = customerInvoices.reduce((sum, rec) => sum + rec.outstandingCents, 0); return <button key={customer.id} onClick={() => { if (!customerFieldsLocked) updateCurrent({ customer }); setShowCustomers(false) }} disabled={customerFieldsLocked}><span className="customer-initial">{customer.name.slice(0, 1).toUpperCase()}</span><span><b>{customer.name}</b><small>{customer.company || 'Individual customer'} · {customer.email || 'No email'} · {customerDocs.length} documents</small><small>Invoiced {formatCentsNAD(invoicedCents)} · Received {formatCentsNAD(receivedCents)} · Balance {formatCentsNAD(outstandingCents)}</small></span><ChevronDown size={15}/></button> }) : <p>No customers match this search. Add a customer from the document form.</p>}</div><div className="modal-footer"><button className="primary-action" onClick={() => setShowCustomers(false)}>Done</button></div></section></div>}
+    {showSettings && <div className="modal-backdrop" onClick={event => { if (event.target === event.currentTarget) setShowSettings(false) }}><section className="modal-card settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title"><div className="modal-header"><div><h2 id="settings-title">Company Settings</h2><p>These details appear on newly created documents.</p></div><button className="icon-button" onClick={() => setShowSettings(false)} aria-label="Close settings"><X/></button></div><div className="settings-scroll"><h3>Company information</h3><div className="form-grid"><SettingField label="Business name" field="businessName" settings={settings} setSettings={setSettings}/><SettingField label="Trading name" field="tradingName" settings={settings} setSettings={setSettings}/><SettingField label="Physical address" field="address" settings={settings} setSettings={setSettings}/><SettingField label="Postal address" field="postalAddress" settings={settings} setSettings={setSettings}/><SettingField label="Telephone" field="phone" settings={settings} setSettings={setSettings}/><SettingField label="Email" field="email" settings={settings} setSettings={setSettings}/><SettingField label="Website" field="website" settings={settings} setSettings={setSettings}/><SettingField label="Registration number" field="registration" settings={settings} setSettings={setSettings}/><SettingField label="VAT number" field="vatNumber" settings={settings} setSettings={setSettings}/></div><Field label="Company stamp image link (Dropbox, URL, or /company-stamp.png)" type="url" value={settings.stampStoragePath} onChange={value => setSettings({ ...settings, stampStoragePath: value })} placeholder="/company-stamp.png or https://www.dropbox.com/..." disabled={saving}/>{settingsStampImage.url && <div className="stamp-settings-preview"><img src={settingsStampImage.url} alt="Current company stamp" referrerPolicy="no-referrer" onError={settingsStampImage.onError} onLoad={settingsStampImage.onLoad}/><button className="action-outline" onClick={removeCompanyStamp} disabled={saving}>Remove stamp</button></div>}{settingsStampImage.usedFallback && <p className="storage-warning" role="status">The stamp link could not be loaded. The default stamp is shown as a fallback.</p>}{settingsStampImage.error && !settingsStampImage.usedFallback && <p className="storage-warning" role="status">{settingsStampImage.error}</p>}<h3>Signature</h3><div className="form-grid"><Field label="Signatory name" value={settings.signatureName} onChange={value => setSettings({ ...settings, signatureName: value })} placeholder="Authorized representative" disabled={saving}/><Field label="Signature image link (Dropbox or URL)" type="url" value={settings.signatureStoragePath} onChange={value => setSettings({ ...settings, signatureStoragePath: value })} placeholder="https://www.dropbox.com/..." disabled={saving}/></div>{settingsSignatureImage.url && <div className="stamp-settings-preview"><img src={settingsSignatureImage.url} alt="Current signature" referrerPolicy="no-referrer" onError={settingsSignatureImage.onError} onLoad={settingsSignatureImage.onLoad}/><button className="action-outline" onClick={removeCompanySignature} disabled={saving}>Remove signature</button></div>}{settingsSignatureImage.error && settings.signatureStoragePath.trim() && <p className="storage-warning" role="status">{settingsSignatureImage.error}</p>}<h3>Banking information</h3><div className="form-grid"><SettingField label="Account name" field="accountName" settings={settings} setSettings={setSettings}/><SettingField label="Bank" field="bank" settings={settings} setSettings={setSettings}/><SettingField label="Account number" field="accountNumber" settings={settings} setSettings={setSettings}/><SettingField label="Branch" field="branch" settings={settings} setSettings={setSettings}/><SettingField label="Branch code" field="branchCode" settings={settings} setSettings={setSettings}/><SettingField label="SWIFT code" field="swift" settings={settings} setSettings={setSettings}/></div><h3>Tax &amp; payment terms</h3><label className="toggle-row" htmlFor="vat-registered"><input id="vat-registered" type="checkbox" checked={settings.vatRegistered} onChange={event => setSettings({ ...settings, vatRegistered: event.target.checked })}/> VAT registered</label><div className="form-grid"><Field label="VAT rate (%)" type="number" value={settings.vatRate} onChange={value => setSettings({ ...settings, vatRate: Math.min(100, parseNonNegativeInput(value)) })}/><label className="field"><span>Pricing method</span><select value={settings.vatInclusive ? 'inclusive' : 'exclusive'} onChange={event => setSettings({ ...settings, vatInclusive: event.target.value === 'inclusive' })}><option value="exclusive">VAT exclusive</option><option value="inclusive">VAT inclusive</option></select></label><Field label="Default payment terms" value={settings.paymentTerms} onChange={value => setSettings({ ...settings, paymentTerms: value })}/></div><h3>Document numbering</h3><div className="form-grid"><SettingField label="Invoice prefix" field="invoicePrefix" settings={settings} setSettings={setSettings}/><SettingField label="Quotation prefix" field="quotationPrefix" settings={settings} setSettings={setSettings}/><SettingField label="Receipt prefix" field="receiptPrefix" settings={settings} setSettings={setSettings}/><Field label="Invoice starting sequence" type="number" value={settings.invoiceSequence} onChange={value => setSettings({ ...settings, invoiceSequence: Math.max(1, parseNonNegativeInput(value)) })}/><Field label="Quotation starting sequence" type="number" value={settings.quotationSequence} onChange={value => setSettings({ ...settings, quotationSequence: Math.max(1, parseNonNegativeInput(value)) })}/><Field label="Receipt starting sequence" type="number" value={settings.receiptSequence} onChange={value => setSettings({ ...settings, receiptSequence: Math.max(1, parseNonNegativeInput(value)) })}/></div></div><div className="modal-footer"><button className="primary-action" onClick={commitSettings} disabled={saving}>Save Settings</button></div></section></div>}
+    {showCustomers && <div className="modal-backdrop" onClick={event => { if (event.target === event.currentTarget) setShowCustomers(false) }}><section className="modal-card customer-modal" role="dialog" aria-modal="true" aria-labelledby="customers-title"><div className="modal-header"><div><h2 id="customers-title">Customer Directory</h2><p>{customers.length} saved customers</p></div><button className="icon-button" onClick={() => setShowCustomers(false)} aria-label="Close directory"><X/></button></div><label className="search-box customer-directory-search"><Search size={16}/><input aria-label="Search customers" value={customerSearch} onChange={event => setCustomerSearch(event.target.value)} placeholder="Search customers by name, company or email…" /></label><div className="customer-directory-list">{matchingCustomers.length ? matchingCustomers.map(customer => { const customerDocs = docs.filter(doc => doc.customer.id ? doc.customer.id === customer.id : doc.customer.name === customer.name); const customerInvoices = customerDocs.map(doc => reconciliation.byId.get(doc.id)).filter((rec): rec is NonNullable<typeof rec> => Boolean(rec && rec.kind === 'Invoice' && rec.isActiveIssued)); const invoicedCents = customerInvoices.reduce((sum, rec) => sum + rec.financials.grandTotalCents, 0); const receivedCents = customerInvoices.reduce((sum, rec) => sum + rec.amountPaidCents, 0); const outstandingCents = customerInvoices.reduce((sum, rec) => sum + rec.outstandingCents, 0); return <button key={customer.id} onClick={() => { if (!customerFieldsLocked) updateCurrent({ customer }); setShowCustomers(false) }} disabled={customerFieldsLocked}><span className="customer-initial">{customer.name.slice(0, 1).toUpperCase()}</span><span><b>{customer.name}</b><small>{customer.company || 'Individual customer'} · {customer.email || 'No email'} · {customerDocs.length} documents</small><small>Invoiced {formatCentsNAD(invoicedCents)} · Received {formatCentsNAD(receivedCents)} · Balance {formatCentsNAD(outstandingCents)}</small></span><ChevronDown size={15}/></button> }) : <p>No customers match this search. Add a customer from the document form.</p>}</div><div className="modal-footer"><button className="primary-action" onClick={() => setShowCustomers(false)}>Done</button></div></section></div>}
     {showPayment && <div className="modal-backdrop" onClick={event => { if (event.target === event.currentTarget) setShowPayment(false) }}><section className="modal-card payment-modal" role="dialog" aria-modal="true" aria-labelledby="payment-title"><div className="modal-header"><div><h2 id="payment-title">Record Payment</h2><p>Record an actual payment to create a linked receipt.</p></div><button className="icon-button" onClick={() => setShowPayment(false)} aria-label="Close payment"><X/></button></div><div className="form-grid"><Field label="Amount received (N$)" type="number" value={paymentAmount} onChange={setPaymentAmount}/><label className="field"><span>Payment method</span><select value={paymentMethod} onChange={event => setPaymentMethod(event.target.value)}><option>Cash</option><option>Bank Transfer</option><option>Card</option></select></label></div><div className="modal-footer"><button className="action-outline" onClick={() => setShowPayment(false)}>Cancel</button><button className="primary-action" onClick={createReceipt} disabled={saving}><ReceiptText size={15}/> Save Payment &amp; Receipt</button></div></section></div>}
   </main>
 }

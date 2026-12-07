@@ -6,7 +6,7 @@ const nextConfig = {
     '**.google.com',
   ],
   typescript: {
-    ignoreBuildErrors: true,
+    ignoreBuildErrors: false,
   },
   images: {
     unoptimized: true,
