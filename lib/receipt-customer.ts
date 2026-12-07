@@ -222,6 +222,27 @@ export function isReceiptCustomerReadOnly(
 }
 
 /**
+ * Service-management controls (Add Item, From Catalogue, Catalogue) are shown
+ * only for Invoices and Quotations and hidden in Receipt mode.
+ */
+export function shouldShowServiceItemControls(
+  doc: { kind: 'Invoice' | 'Quotation' | 'Receipt' },
+): boolean {
+  return doc.kind !== 'Receipt'
+}
+
+/**
+ * Service line items on Receipts are read-only reference rows and cannot be
+ * manually edited, replaced, added, or deleted.
+ */
+export function isReceiptItemsReadOnly(
+  doc: { kind: 'Invoice' | 'Quotation' | 'Receipt' },
+  currentLocked: boolean,
+): boolean {
+  return currentLocked || doc.kind === 'Receipt'
+}
+
+/**
  * Validates that a Receipt's customer details exactly match the selected eligible invoice's
  * saved customer snapshot before a payment/receipt is persisted.
  */

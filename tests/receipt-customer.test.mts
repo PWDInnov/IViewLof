@@ -9,7 +9,9 @@ import {
   getBillToLinesForPdf,
   hasValidCustomerSnapshot,
   isReceiptCustomerReadOnly,
+  isReceiptItemsReadOnly,
   resolveInvoiceForReceiptSelection,
+  shouldShowServiceItemControls,
   validateReceiptCustomerLinkage,
   type InvoiceSnapshotSource,
   type ReceiptCustomerSnapshot,
@@ -356,6 +358,18 @@ test('Scenario 6: Inherited customer fields are locked read-only on linked Recei
   assert.equal(isReceiptCustomerReadOnly(draftInvoice, false), false)
   assert.equal(isReceiptCustomerReadOnly(draftQuotation, false), false)
   assert.equal(isReceiptCustomerReadOnly(draftInvoice, true), true)
+
+  // Service-management controls (Add Item, From Catalogue, Catalogue) are hidden only in Receipt mode
+  assert.equal(shouldShowServiceItemControls(draftReceipt), false)
+  assert.equal(shouldShowServiceItemControls(draftInvoice), true)
+  assert.equal(shouldShowServiceItemControls(draftQuotation), true)
+
+  // Receipt service items are read-only while Invoice and Quotation drafts remain editable
+  assert.equal(isReceiptItemsReadOnly(draftReceipt, false), true)
+  assert.equal(isReceiptItemsReadOnly(draftReceipt, true), true)
+  assert.equal(isReceiptItemsReadOnly(draftInvoice, false), false)
+  assert.equal(isReceiptItemsReadOnly(draftQuotation, false), false)
+  assert.equal(isReceiptItemsReadOnly(draftInvoice, true), true)
 })
 
 test('Scenario 7: Reopening an older historical Receipt preserves its saved customer snapshot unchanged', () => {

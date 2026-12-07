@@ -24,8 +24,11 @@ import {
   cloneCustomerSnapshot,
   getBillToLinesForPdf,
   isReceiptCustomerReadOnly,
+  isReceiptItemsReadOnly,
+  shouldShowServiceItemControls,
   validateReceiptCustomerLinkage,
 } from '@/lib/receipt-customer'
+import { renderBusinessDocumentPdf } from '@/lib/pdf-layout'
 import {
   CalendarDays, Check, ChevronDown, Clock3, Coins, Download, FileCheck2, FilePlus2,
   FileText, History, Landmark, Mail, MapPin, Menu, MoreHorizontal, Plus, Printer,
@@ -95,7 +98,12 @@ const buildPdfHeaderWithBuilding = (logo: HTMLImageElement, building: HTMLImageE
   }
   ctx.save()
   ctx.globalCompositeOperation = 'multiply'
-  ctx.drawImage(logo, 0, 0, canvas.width, Math.round(logoHeightMm * pxPerMm))
+  const logoNatW = logo.naturalWidth || logo.width
+  const logoNatH = logo.naturalHeight || logo.height
+  const logoDrawH = Math.round(logoHeightMm * pxPerMm)
+  const logoDrawW = logoNatW && logoNatH ? Math.min(canvas.width, Math.round(logoDrawH * (logoNatW / logoNatH))) : canvas.width
+  const logoDrawX = Math.round((canvas.width - logoDrawW) / 2)
+  ctx.drawImage(logo, logoDrawX, 0, logoDrawW, logoDrawH)
   ctx.restore()
   return canvas.toDataURL('image/jpeg', 0.94)
 }
@@ -217,6 +225,8 @@ export function BusinessManager() {
   const matchingCustomers = useMemo(() => customers.filter(customer => `${customer.name} ${customer.company} ${customer.email}`.toLowerCase().includes(customerSearch.toLowerCase())), [customers, customerSearch])
   const currentLocked = (current.kind === 'Receipt' && current.status !== 'Draft') || docs.some(doc => doc.id === current.id && doc.status !== 'Draft')
   const customerFieldsLocked = isReceiptCustomerReadOnly(current, currentLocked)
+  const showServiceControls = shouldShowServiceItemControls(current)
+  const serviceItemsLocked = isReceiptItemsReadOnly(current, currentLocked)
   const documentCompany = { ...settings, ...(current.companySnapshot ?? {}) }
   const relatedInvoiceLabel = docs.find(doc => doc.id === current.relatedInvoice)?.number || current.relatedInvoice || '—'
   const effectiveSignatureName = current.signatureName || documentCompany.signatureName || ''
@@ -246,10 +256,20 @@ export function BusinessManager() {
     if (!result.ok && result.error) setNotice(result.error)
   }
   function setKind(kind: DocKind) {
-    if (kind === 'Receipt') setCustomerSelect(false)
+    if (kind === 'Receipt') {
+      setCustomerSelect(false)
+      setShowServices(false)
+    }
     setCurrent(value => ({ ...value, id: crypto.randomUUID(), kind, number: '', status: 'Draft', amountPaid: 0, relatedInvoice: '', customer: kind === 'Receipt' ? cloneCustomerSnapshot(emptyCustomer) : value.customer, paymentId: undefined, signatureName: '', signatureStoragePath: undefined, companySnapshot: undefined, financialSnapshot: undefined, originalQuotationId: undefined, vatRegistered: settings.vatRegistered, vatRate: settings.vatRate, vatInclusive: settings.vatInclusive, items: value.items.length ? value.items : [newItem()] }))
   }
-  function updateItem(id: string, patch: Partial<Item>) { updateCurrent({ items: current.items.map(item => item.id === id ? { ...item, ...patch } : item) }) }
+  function updateItem(id: string, patch: Partial<Item>) {
+    if (serviceItemsLocked) return
+    updateCurrent({ items: current.items.map(item => item.id === id ? { ...item, ...patch } : item) })
+  }
+  function removeItem(id: string) {
+    if (serviceItemsLocked || current.items.length <= 1) return
+    updateCurrent({ items: current.items.filter(row => row.id !== id) })
+  }
   async function saveDoc(issue: boolean) {
     if (current.kind === 'Receipt') { setNotice('Receipts can only be created after recording an invoice payment.'); return }
     if (docs.some(doc => doc.id === current.id && doc.status !== 'Draft')) { setNotice('Issued records are preserved. Start a new document to make changes.'); return }
@@ -451,100 +471,71 @@ export function BusinessManager() {
     if (!current.number) { setNotice('Save the document first so Firestore can assign its permanent number before PDF export.'); return }
 
     const pdf = new jsPDF({ unit: 'mm', format: 'a4' })
-    const navy = '#102A4C', gold = '#D49A19'
     const includeHeaderBuilding = current.kind === 'Invoice' || current.kind === 'Quotation'
-    const [pdfSignature, pdfStamp] = await Promise.all([preparePdfImage(signatureImage.url).catch(() => null), preparePdfImage(stampImage.url).catch(() => null)])
-    pdf.setFillColor(navy); pdf.rect(0, 0, 210, 7, 'F')
-    try {
-      const logo = new Image()
-      logo.src = '/company-logo.jpg'
-      await logo.decode()
-      let renderedWithBuilding = false
-      if (includeHeaderBuilding) {
+    const [pdfSignature, pdfStamp, logoAsset, buildingImage] = await Promise.all([
+      preparePdfImage(signatureImage.url).catch(() => null),
+      preparePdfImage(stampImage.url).catch(() => null),
+      (async () => {
         try {
-          const building = new Image()
-          building.src = HEADER_BUILDING_SRC
-          await building.decode()
-          const headerComposite = buildPdfHeaderWithBuilding(logo, building, 180, 91, 77)
-          if (headerComposite) {
-            pdf.addImage(headerComposite, 'JPEG', 15, 10, 180, 91)
-            renderedWithBuilding = true
-          }
-        } catch { /* Fall back to the plain logo if the optional header background cannot be decoded. */ }
-      }
-      if (!renderedWithBuilding) pdf.addImage(logo, 'JPEG', 15, 10, 180, 77)
-    } catch { /* Continue with the document if the optional logo asset cannot be decoded. */ }
-    pdf.setFont('helvetica', 'normal'); pdf.setFontSize(8); pdf.setTextColor(includeHeaderBuilding ? 45 : 70)
-    pdf.text([documentCompany.phone, documentCompany.email, documentCompany.address, documentCompany.registration ? `Registration: ${documentCompany.registration}` : '', documentCompany.vatRegistered && documentCompany.vatNumber ? `VAT No: ${documentCompany.vatNumber}` : ''].filter(Boolean).join('  |  '), 15, 93, { maxWidth: 180 })
-    pdf.setDrawColor(gold); pdf.setLineWidth(.8); pdf.line(15, 101, 195, 101)
-    pdf.setFillColor(247, 247, 245); pdf.setDrawColor(220); pdf.roundedRect(15, 108, 86, 30, 2, 2, 'FD'); pdf.roundedRect(109, 108, 86, 30, 2, 2, 'FD')
-    pdf.setTextColor(navy); pdf.setFont('helvetica', 'bold'); pdf.setFontSize(8); pdf.text('BILL TO', 20, 114)
-    pdf.setTextColor(35); pdf.setFont('helvetica', 'normal'); pdf.setFontSize(8)
-    pdf.text(getBillToLinesForPdf(current.customer, current.kind), 20, 120, { maxWidth: 76 })
-    pdf.setTextColor(navy); pdf.setFont('helvetica', 'bold'); pdf.setFontSize(8); pdf.text(`${current.kind.toUpperCase()} DETAILS`, 114, 114)
-    pdf.setTextColor(35); pdf.setFont('helvetica', 'normal'); pdf.setFontSize(8)
-    pdf.text(`${current.kind} No:`, 114, 121); pdf.setFont('helvetica', 'bold'); pdf.text(current.number, 153, 121)
-    pdf.setFont('helvetica', 'normal'); pdf.text(`Date: ${dateLabel(current.date)}`, 114, 128)
-    pdf.text(`${current.kind === 'Quotation' ? 'Valid Until' : current.kind === 'Invoice' ? 'Due Date' : 'Invoice'}: ${current.kind === 'Receipt' ? relatedInvoiceLabel : dateLabel(current.dueDate)}`, 114, 135)
-    let y = 146
-    pdf.setFillColor(navy); pdf.rect(15, y, 180, 10, 'F'); pdf.setTextColor(255); pdf.setFont('helvetica', 'bold'); pdf.text('ITEM', 19, y + 7); pdf.text('DESCRIPTION', 34, y + 7); pdf.text('QTY', 123, y + 7); pdf.text('UNIT PRICE', 145, y + 7); pdf.text('NET PRICE', 177, y + 7)
-    y += 10; pdf.setTextColor(35); pdf.setFont('helvetica', 'normal')
-    current.items.filter(item => item.description.trim()).forEach((item, index) => { if (y > 245) { pdf.addPage(); y = 20 }; pdf.text(String(index + 1), 19, y + 7); pdf.text(item.description.slice(0, 42), 34, y + 7); pdf.text(String(item.quantity), 123, y + 7); pdf.text(money(item.unitPrice), 145, y + 7); pdf.text(money(calculateLineDisplayAmount(item)), 177, y + 7); pdf.setDrawColor(220); pdf.line(15, y + 10, 195, y + 10); y += 12 })
-    y += 8; pdf.setFont('helvetica', 'bold'); pdf.setTextColor(70); pdf.setFontSize(9); pdf.text(`SUB TOTAL: ${money(totals.subtotal)}`, 195, y, { align: 'right' }); y += 7
-    if (current.vatRegistered) { pdf.text(`VAT (${current.vatRate}%): ${money(totals.vatTotal)}`, 195, y, { align: 'right' }); y += 7 }
-    pdf.setFillColor(navy); pdf.roundedRect(122, y, 73, 12, 2, 2, 'F'); pdf.setTextColor(255); pdf.setFontSize(11); pdf.text(`GRAND TOTAL: ${money(totals.grandTotal)}`, 158, y + 8, { align: 'center' }); y += 18
-    if (current.kind === 'Invoice') {
-      pdf.setTextColor(70); pdf.setFont('helvetica', 'normal'); pdf.setFontSize(8)
-      pdf.text(`Amount paid: ${money(currentAmountPaid)}`, 195, y, { align: 'right' }); y += 5
-      pdf.text(`Balance due: ${money(currentBalanceDue)}`, 195, y, { align: 'right' }); y += 7
-    }
-    let detailsY = y + 2
-    if (detailsY > 220) { pdf.addPage(); detailsY = 28 }
-    pdf.setDrawColor(215); pdf.setFillColor(255, 255, 255); pdf.roundedRect(15, detailsY, 86, 48, 2, 2, 'FD'); pdf.roundedRect(109, detailsY, 86, 48, 2, 2, 'FD')
-    pdf.setFont('helvetica', 'bold'); pdf.setTextColor(45); pdf.setFontSize(8); pdf.text('BANK DETAILS', 19, detailsY + 7)
-    pdf.setFont('helvetica', 'normal'); pdf.setTextColor(90); pdf.setFontSize(7)
-    const bankLines = [
-      documentCompany.accountName ? `Account Name: ${documentCompany.accountName}` : '',
-      documentCompany.bank ? `Bank: ${documentCompany.bank}` : '',
-      documentCompany.accountNumber ? `Account No: ${documentCompany.accountNumber}` : '',
-      documentCompany.branch ? `Branch Name: ${documentCompany.branch}` : '',
-      documentCompany.branchCode ? `Branch Code: ${documentCompany.branchCode}` : '',
-      documentCompany.swift ? `SWIFT: ${documentCompany.swift}` : '',
-    ].filter(Boolean)
-    pdf.text(bankLines.length ? bankLines : ['Bank details not set'], 19, detailsY + 13, { maxWidth: 78 })
-    pdf.setFont('helvetica', 'bold'); pdf.setTextColor(45); pdf.setFontSize(8); pdf.text('SIGNATURE & COMPANY STAMP', 113, detailsY + 7)
-    const signatureY = detailsY + 11
-    if (pdfSignature) {
-      const scale = Math.min(54 / pdfSignature.width, 18 / pdfSignature.height)
-      const drawWidth = pdfSignature.width * scale
-      const drawHeight = pdfSignature.height * scale
-      pdf.addImage(pdfSignature.dataUrl, 'PNG', 113, signatureY + 18.5 - drawHeight, drawWidth, drawHeight)
-    } else {
-      pdf.setFont('helvetica', 'normal'); pdf.setTextColor(145); pdf.setFontSize(7); pdf.text('Signature image or handwritten signature', 113, signatureY + 10)
-    }
-    pdf.setDrawColor(180); pdf.line(113, signatureY + 19, 186, signatureY + 19)
-    pdf.setFont('helvetica', 'normal'); pdf.setTextColor(70); pdf.setFontSize(7); pdf.text(effectiveSignatureName || 'Authorized representative', 113, signatureY + 25)
-    pdf.text(`Date: ${dateLabel(current.date)}`, 113, signatureY + 32)
-    if (pdfStamp) {
-      const scale = Math.min(59 / pdfStamp.width, 23 / pdfStamp.height)
-      pdf.addImage(pdfStamp.dataUrl, 'PNG', 132, signatureY - 2, pdfStamp.width * scale, pdfStamp.height * scale)
-    } else {
-      pdf.setDrawColor(205); pdf.rect(132, signatureY - 2, 59, 23)
-      pdf.setFontSize(7); pdf.setTextColor(110); pdf.text('COMPANY STAMP', 161.5, signatureY + 11, { align: 'center' })
-    }
-    y = detailsY + 54
-    pdf.setFont('helvetica', 'bold'); pdf.setTextColor(45); pdf.setFontSize(8); pdf.text('NOTES & TERMS', 15, y); y += 5
-    pdf.setFont('helvetica', 'normal'); pdf.setTextColor(90); pdf.setFontSize(7)
-    const noteLines = pdf.splitTextToSize(current.notes || documentCompany.paymentTerms, 180)
-    if (y + noteLines.length * 4 > 275) { pdf.addPage(); y = 30 }
-    pdf.text(noteLines, 15, y); y += noteLines.length * 4 + 7
-    if (current.kind === 'Quotation') {
-      if (y + 23 > 275) { pdf.addPage(); y = 30 }
-      pdf.setFont('helvetica', 'bold'); pdf.setTextColor(45); pdf.setFontSize(8); pdf.text('CUSTOMER ACCEPTANCE', 15, y)
-      pdf.setFont('helvetica', 'normal'); pdf.text('I accept this quotation and the terms above.', 15, y + 7)
-      pdf.text('Signature: ______________________________     Date: ______________', 15, y + 16)
-    }
-    pdf.setDrawColor(gold); pdf.line(15, 282, 195, 282); pdf.setFontSize(8); pdf.text(documentCompany.businessName, 105, 288, { align: 'center' })
+          const image = new Image()
+          image.src = '/company-logo.jpg'
+          await image.decode()
+          return { image, prepared: await preparePdfImage('/company-logo.jpg') }
+        } catch {
+          return null
+        }
+      })(),
+      includeHeaderBuilding
+        ? (async () => {
+            try {
+              const image = new Image()
+              image.src = HEADER_BUILDING_SRC
+              await image.decode()
+              return image
+            } catch {
+              return null
+            }
+          })()
+        : Promise.resolve(null),
+    ])
+
+    renderBusinessDocumentPdf(pdf, {
+      kind: current.kind,
+      number: current.number,
+      dateLabel: dateLabel(current.date),
+      dueOrValidDateLabel: dateLabel(current.dueDate),
+      relatedInvoiceLabel,
+      billToLines: getBillToLinesForPdf(current.customer, current.kind),
+      items: current.items
+        .filter(item => item.description.trim())
+        .map(item => ({
+          description: item.description,
+          quantity: item.quantity,
+          unitPrice: item.unitPrice,
+          displayAmount: calculateLineDisplayAmount(item),
+        })),
+      totals,
+      vatRegistered: current.vatRegistered,
+      vatRate: current.vatRate,
+      amountPaid: currentAmountPaid,
+      balanceDue: currentBalanceDue,
+      notes: current.notes,
+      company: documentCompany,
+      signatureName: effectiveSignatureName,
+      includeHeaderBuilding,
+      formatMoney: money,
+      logo: logoAsset?.prepared
+        ? { ...logoAsset.prepared, format: 'PNG' }
+        : null,
+      headerCompositeBuilder:
+        includeHeaderBuilding && logoAsset?.image && buildingImage
+          ? (widthMm, heightMm, logoHeightMm) =>
+              buildPdfHeaderWithBuilding(logoAsset.image, buildingImage, widthMm, heightMm, logoHeightMm)
+          : undefined,
+      signatureImage: pdfSignature ? { ...pdfSignature, format: 'PNG' } : null,
+      stampImage: pdfStamp ? { ...pdfStamp, format: 'PNG' } : null,
+    })
+
     pdf.save(`${current.number}.pdf`)
     if (signatureImage.url && !pdfSignature) {
       setNotice('PDF saved, but your signature host blocked direct PDF embedding. Use a Dropbox link or Print → Save as PDF to include the signature.')
@@ -588,8 +579,8 @@ export function BusinessManager() {
         <div className="editor-section document-section"><div className="section-title"><FileText size={18}/><h3>{current.kind} Details</h3><span className="doc-state"><StatusPill status={currentStatus}/></span></div><div className="form-grid form-grid-three"><Field label={`${current.kind} No.`} value={current.number || 'Assigned on save'} onChange={() => undefined} readOnly/><Field label="Document Date" type="date" value={current.date} onChange={value => updateCurrent({ date: value })} disabled={currentLocked}/>{current.kind === 'Receipt' ? <Field label="Related Invoice" value={current.relatedInvoice ? relatedInvoiceLabel : ''} placeholder="Choose an invoice below" onChange={() => undefined} readOnly/> : <Field label={current.kind === 'Quotation' ? 'Valid Until' : 'Due Date'} type="date" value={current.dueDate} onChange={value => updateCurrent({ dueDate: value })} disabled={currentLocked}/>}<Field label="Reference" value={current.reference} placeholder="Optional reference" onChange={value => updateCurrent({ reference: value })} disabled={currentLocked}/></div>
           {current.kind === 'Receipt' && <div className="payment-row"><select aria-label="Invoice for receipt" value={current.relatedInvoice || ''} onChange={event => selectRelatedInvoice(event.target.value)} disabled={currentLocked || saving}><option value="">Choose invoice to pay</option>{docs.filter(doc => { const rec = reconciliation.byId.get(doc.id); return doc.kind === 'Invoice' && rec?.isActiveIssued && rec.outstandingCents > 0 }).map(doc => { const rec = reconciliation.byId.get(doc.id); return <option key={doc.id} value={doc.id}>{doc.number} · {doc.customer.name} · Balance {money(rec?.outstanding ?? 0)}</option> })}</select><button className="outline-gold" onClick={openPaymentModal} disabled={currentLocked || saving}><Plus size={15}/> Record Payment</button></div>}
         </div>
-        <div className="editor-section items-section"><div className="section-title"><Coins size={18}/><h3>Service Items</h3><div className="section-actions"><button className="outline-gold" onClick={() => updateCurrent({ items: [...current.items, newItem()] })} disabled={currentLocked}><Plus size={15}/> Add Item</button><select className="catalog-select" aria-label="Add from service catalogue" value="" disabled={currentLocked} onChange={event => { const service = services.find(item => item.id === event.target.value); if (service) updateCurrent({ items: [...current.items, { ...newItem(), description: service.description || service.name, category: service.category, unitPrice: service.defaultPrice, vat: service.vatTreatment === 'taxable' }] }) }}><option value="">+ From Catalogue</option>{services.filter(service => service.active).map(service => <option key={service.id} value={service.id}>{service.name}</option>)}</select><button className="outline-gold" onClick={() => { setServiceDraft({ id: '', name: '', category: 'Other Services', description: '', defaultPrice: 0, vatTreatment: 'taxable', active: true }); setShowServices(true) }}><Settings size={14}/> Catalogue</button></div></div>
-          <div className="items-table-wrap"><table className="items-table"><thead><tr><th>#</th><th>Description</th><th>Qty</th><th>Unit Price (N$)</th><th>Disc %</th><th>VAT</th><th>Amount (N$)</th><th aria-label="Actions"/></tr></thead><tbody>{current.items.map((item, index) => <tr key={item.id}><td>{index + 1}</td><td><input aria-label={`Item ${index + 1} description`} value={item.description} placeholder="Service description" onChange={event => updateItem(item.id, { description: event.target.value })} disabled={currentLocked}/></td><td><input aria-label={`Item ${index + 1} quantity`} type="number" min="0.01" step="0.01" value={item.quantity} onChange={event => updateItem(item.id, { quantity: parseNonNegativeInput(event.target.value) })} disabled={currentLocked}/></td><td><input aria-label={`Item ${index + 1} unit price`} type="number" min="0" step="0.01" value={item.unitPrice} onChange={event => updateItem(item.id, { unitPrice: parseNonNegativeInput(event.target.value) })} disabled={currentLocked}/></td><td><input aria-label={`Item ${index + 1} discount`} type="number" min="0" max="100" value={item.discount} onChange={event => updateItem(item.id, { discount: Math.min(100, parseNonNegativeInput(event.target.value)) })} disabled={currentLocked}/></td><td><input aria-label={`Item ${index + 1} VAT taxable`} type="checkbox" checked={item.vat} onChange={event => updateItem(item.id, { vat: event.target.checked })} disabled={currentLocked}/></td><td className="amount-cell">{money(calculateLineDisplayAmount(item))}</td><td><button className="delete-item" aria-label={`Remove item ${index + 1}`} onClick={() => updateCurrent({ items: current.items.filter(row => row.id !== item.id) })} disabled={current.items.length === 1 || currentLocked}><Trash2 size={15}/></button></td></tr>)}</tbody></table></div>
+        <div className="editor-section items-section"><div className="section-title"><Coins size={18}/><h3>Service Items</h3>{showServiceControls && <div className="section-actions"><button className="outline-gold" onClick={() => updateCurrent({ items: [...current.items, newItem()] })} disabled={currentLocked}><Plus size={15}/> Add Item</button><select className="catalog-select" aria-label="Add from service catalogue" value="" disabled={currentLocked} onChange={event => { const service = services.find(item => item.id === event.target.value); if (service) updateCurrent({ items: [...current.items, { ...newItem(), description: service.description || service.name, category: service.category, unitPrice: service.defaultPrice, vat: service.vatTreatment === 'taxable' }] }) }}><option value="">+ From Catalogue</option>{services.filter(service => service.active).map(service => <option key={service.id} value={service.id}>{service.name}</option>)}</select><button className="outline-gold" onClick={() => { setServiceDraft({ id: '', name: '', category: 'Other Services', description: '', defaultPrice: 0, vatTreatment: 'taxable', active: true }); setShowServices(true) }}><Settings size={14}/> Catalogue</button></div>}</div>
+          <div className="items-table-wrap"><table className="items-table"><thead><tr><th>#</th><th>Description</th><th>Qty</th><th>Unit Price (N$)</th><th>Disc %</th><th>VAT</th><th>Amount (N$)</th><th aria-label="Actions"/></tr></thead><tbody>{current.items.map((item, index) => <tr key={item.id}><td>{index + 1}</td><td><input aria-label={`Item ${index + 1} description`} value={item.description} placeholder="Service description" onChange={event => updateItem(item.id, { description: event.target.value })} readOnly={current.kind === 'Receipt'} disabled={serviceItemsLocked}/></td><td><input aria-label={`Item ${index + 1} quantity`} type="number" min="0.01" step="0.01" value={item.quantity} onChange={event => updateItem(item.id, { quantity: parseNonNegativeInput(event.target.value) })} readOnly={current.kind === 'Receipt'} disabled={serviceItemsLocked}/></td><td><input aria-label={`Item ${index + 1} unit price`} type="number" min="0" step="0.01" value={item.unitPrice} onChange={event => updateItem(item.id, { unitPrice: parseNonNegativeInput(event.target.value) })} readOnly={current.kind === 'Receipt'} disabled={serviceItemsLocked}/></td><td><input aria-label={`Item ${index + 1} discount`} type="number" min="0" max="100" value={item.discount} onChange={event => updateItem(item.id, { discount: Math.min(100, parseNonNegativeInput(event.target.value)) })} readOnly={current.kind === 'Receipt'} disabled={serviceItemsLocked}/></td><td><input aria-label={`Item ${index + 1} VAT taxable`} type="checkbox" checked={item.vat} onChange={event => updateItem(item.id, { vat: event.target.checked })} disabled={serviceItemsLocked}/></td><td className="amount-cell">{money(calculateLineDisplayAmount(item))}</td><td>{showServiceControls && <button className="delete-item" aria-label={`Remove item ${index + 1}`} onClick={() => removeItem(item.id)} disabled={current.items.length === 1 || serviceItemsLocked}><Trash2 size={15}/></button>}</td></tr>)}</tbody></table></div>
           <div className="form-grid notes-totals"><label className="field notes-field"><span>Notes &amp; Terms</span><textarea rows={3} value={current.notes} placeholder="Payment instructions, terms or other notes" onChange={event => updateCurrent({ notes: event.target.value })} disabled={currentLocked}/></label><div className="totals-box"><div><span>Subtotal</span><strong>{money(totals.subtotal)}</strong></div>{current.vatRegistered && <div><span>VAT ({current.vatRate}%)</span><strong>{money(totals.vatTotal)}</strong></div>}<div className="grand-total"><span>Grand Total</span><strong>{money(totals.grandTotal)}</strong></div>{current.kind === 'Invoice' && <div className="remaining-line"><span>Balance due</span><strong>{money(currentBalanceDue)}</strong></div>}</div></div>
           <div className="editor-bottom-actions">{current.kind !== 'Receipt' && <><button className="secondary-action" onClick={() => saveDoc(false)} disabled={saving || currentLocked}><FileText size={15}/> Save Draft</button><button className="primary-action" onClick={() => saveDoc(true)} disabled={saving || currentLocked}><Check size={16}/> Save &amp; Issue</button></>}{current.kind === 'Quotation' && current.status === 'Issued' && <button className="secondary-action" onClick={markQuoteAccepted} disabled={saving}>Mark Accepted</button>}{current.kind === 'Quotation' && current.status === 'Accepted' && <button className="secondary-action" onClick={convertQuote}>Convert to Invoice</button>}</div>
         </div>
