@@ -67,8 +67,11 @@ export function FirebaseAuthGate({ children }: { children: ReactNode }) {
         stopProfile = onSnapshot(
           profileRef,
           snapshot => {
-            clearProfileTimer()
             if (!active) return
+            if (!snapshot.exists() && snapshot.metadata.fromCache) {
+              return
+            }
+            clearProfileTimer()
             const data = snapshot.data() as Profile | undefined
             if (!snapshot.exists() || !data || data.active !== true || !['admin', 'administrator'].includes(data.role?.toLowerCase())) {
               setState('unauthorized')

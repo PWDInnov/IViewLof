@@ -1,13 +1,19 @@
 'use client'
 
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   collection, doc, getDoc, getDocs, onSnapshot, query, runTransaction, serverTimestamp,
   where, type DocumentData, type Firestore,
 } from 'firebase/firestore'
-import useSWR from 'swr'
 import type { BusinessDoc, Customer, Item, ServiceRecord, SettingsData } from '@/components/business-manager'
 import { useRequiredFirebaseServices } from '@/lib/firebase-context'
+import {
+  applyIncrementalMapChanges,
+  buildItemIdsSignature,
+  DocumentItemCache,
+  findMissingDefaultServiceIndexes,
+  type IncrementalChange,
+} from '@/lib/data-cache'
 import {
   calculateDocumentFinancials,
   calculateInvoiceStatusAndBalance,
@@ -42,6 +48,49 @@ const serviceDefaults = [
   { name: 'Tourism and Excursions', category: 'Tourism and Excursions' },
   { name: 'Other Services', category: 'Other Services' },
 ]
+
+const defaultServiceIds = serviceDefaults.map(service =>
+  service.category.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, ''),
+)
+
+const documentItemsCache = new DocumentItemCache<Item>()
+const ensuredServicesByUser = new Set<string>()
+
+const compareDocsByDateDesc = (a: BusinessDoc, b: BusinessDoc) =>
+  b.date.localeCompare(a.date) || b.number.localeCompare(a.number)
+
+export function primeDocumentItemsCache(docId: string, items: Item[]) {
+  const signature = buildItemIdsSignature(items.map(item => item.id))
+  documentItemsCache.set(docId, signature, items)
+}
+
+export function getCachedDocumentItems(docId: string, itemIds?: readonly string[]): Item[] | undefined {
+  return documentItemsCache.get(docId, buildItemIdsSignature(itemIds ?? []))
+}
+
+export async function loadDocumentItems(
+  db: Firestore,
+  docId: string,
+  itemIds: readonly string[] = [],
+): Promise<Item[]> {
+  const signature = buildItemIdsSignature(itemIds)
+  return documentItemsCache.getOrLoad(docId, signature, async () => {
+    const snapshot = await getDocs(collection(db, 'documents', docId, 'items'))
+    const orderMap = new Map<string, number>()
+    itemIds.forEach((id, idx) => orderMap.set(id, idx))
+
+    const rows = snapshot.docs.map(itemSnap => {
+      const data = itemSnap.data() ?? {}
+      const rawOrder = typeof data.itemOrder === 'number' && Number.isFinite(data.itemOrder)
+        ? data.itemOrder
+        : (orderMap.get(itemSnap.id) ?? Number.MAX_SAFE_INTEGER)
+      return { item: mapItem(itemSnap.id, data), order: rawOrder }
+    })
+
+    rows.sort((a, b) => a.order - b.order)
+    return rows.map(row => row.item)
+  })
+}
 
 const normalizedName = (value: string) => value.trim().toLocaleLowerCase().replace(/\s+/g, ' ')
 const documentType = (kind: BusinessDoc['kind']) => kind.toLowerCase()
@@ -174,9 +223,8 @@ function mapItem(id: string, data: DocumentData): Item {
   }
 }
 
-async function mapDocument(db: Firestore, id: string, data: DocumentData): Promise<BusinessDoc> {
+function mapDocumentMetadata(id: string, data: DocumentData, cachedItems?: Item[]): BusinessDoc {
   const itemIds = Array.isArray(data.itemIds) ? data.itemIds.map(String) : []
-  const itemSnapshots = await Promise.all(itemIds.map(itemId => getDoc(doc(db, 'documents', id, 'items', itemId))))
   const customerData = (data.customerSnapshot ?? {}) as DocumentData
   const companyData = (data.companySnapshot ?? undefined) as DocumentData | undefined
   const kind = documentKind(data.documentType)
@@ -205,6 +253,11 @@ async function mapDocument(db: Firestore, id: string, data: DocumentData): Promi
         ? data.vatCalculationMethod === 'inclusive'
         : companyData?.vatCalculationMethod === 'inclusive'
 
+  const storedGrandTotal =
+    typeof data.grandTotal === 'number' && Number.isFinite(data.grandTotal) && data.grandTotal >= 0
+      ? roundCurrency(data.grandTotal)
+      : undefined
+
   const financialSnapshot: FinancialSnapshot | undefined =
     status !== 'Draft' &&
     typeof data.subtotal === 'number' &&
@@ -222,6 +275,9 @@ async function mapDocument(db: Firestore, id: string, data: DocumentData): Promi
         }
       : undefined
 
+  const resolvedCachedItems = cachedItems ?? getCachedDocumentItems(id, itemIds)
+  const hasItems = resolvedCachedItems !== undefined || itemIds.length === 0
+
   return {
     id,
     kind,
@@ -238,7 +294,10 @@ async function mapDocument(db: Firestore, id: string, data: DocumentData): Promi
       address: String(customerData.address ?? ''),
       attention: String(customerData.attention ?? ''),
     },
-    items: itemSnapshots.filter(snapshot => snapshot.exists()).map(snapshot => mapItem(snapshot.id, snapshot.data() ?? {})),
+    items: resolvedCachedItems ?? [],
+    itemIds,
+    itemsLoaded: hasItems,
+    storedGrandTotal,
     notes: String(data.notes ?? data.terms ?? ''),
     status,
     amountPaid: roundCurrency(Number(data.amountPaid ?? 0)),
@@ -257,28 +316,44 @@ async function mapDocument(db: Firestore, id: string, data: DocumentData): Promi
   }
 }
 
-async function ensureDefaultServices(db: Firestore, userId: string) {
-  const refs = serviceDefaults.map(service => doc(db, 'services', service.category.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '')))
+async function ensureMissingDefaultServices(db: Firestore, userId: string, missingIndexes: readonly number[]): Promise<ServiceRecord[]> {
+  if (missingIndexes.length === 0) return []
+  const created: ServiceRecord[] = []
+  const refs = missingIndexes.map(index => doc(db, 'services', defaultServiceIds[index]))
   await runTransaction(db, async transaction => {
     const snapshots = await Promise.all(refs.map(ref => transaction.get(ref)))
-    snapshots.forEach((snapshot, index) => {
-      if (!snapshot.exists()) transaction.set(refs[index], {
-        serviceName: serviceDefaults[index].name,
-        category: serviceDefaults[index].category,
-        description: '',
-        defaultPrice: 0,
-        vatTreatment: 'taxable',
-        active: true,
-        createdBy: userId,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      })
+    snapshots.forEach((snapshot, idx) => {
+      const serviceIndex = missingIndexes[idx]
+      const defaults = serviceDefaults[serviceIndex]
+      const serviceId = defaultServiceIds[serviceIndex]
+      if (!snapshot.exists()) {
+        transaction.set(refs[idx], {
+          serviceName: defaults.name,
+          category: defaults.category,
+          description: '',
+          defaultPrice: 0,
+          vatTreatment: 'taxable',
+          active: true,
+          createdBy: userId,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        })
+        created.push({
+          id: serviceId,
+          name: defaults.name,
+          category: defaults.category,
+          description: '',
+          defaultPrice: 0,
+          vatTreatment: 'taxable',
+          active: true,
+        })
+      }
     })
   })
+  return created
 }
 
 export async function loadBusinessData(db: Firestore, userId: string): Promise<BusinessState> {
-  await ensureDefaultServices(db, userId)
   const [settingsSnapshot, customersSnapshot, servicesSnapshot, documentsSnapshot, paymentsSnapshot] = await Promise.all([
     getDoc(doc(db, 'company_settings', 'main')),
     getDocs(collection(db, 'customers')),
@@ -286,43 +361,294 @@ export async function loadBusinessData(db: Firestore, userId: string): Promise<B
     getDocs(collection(db, 'documents')),
     getDocs(collection(db, 'payments')),
   ])
-  const docs = await Promise.all(documentsSnapshot.docs.map(snapshot => mapDocument(db, snapshot.id, snapshot.data())))
-  docs.sort((a, b) => b.date.localeCompare(a.date))
+
+  const services = servicesSnapshot.docs.map(snapshot => mapService(snapshot.id, snapshot.data()))
+  const missingIndexes = findMissingDefaultServiceIndexes(
+    new Set(services.map(service => service.id)),
+    defaultServiceIds,
+  )
+  if (missingIndexes.length > 0 && !ensuredServicesByUser.has(userId)) {
+    ensuredServicesByUser.add(userId)
+    const created = await ensureMissingDefaultServices(db, userId, missingIndexes)
+    services.push(...created)
+  }
+
+  const docs = documentsSnapshot.docs.map(snapshot => mapDocumentMetadata(snapshot.id, snapshot.data()))
+  docs.sort(compareDocsByDateDesc)
   const payments = paymentsSnapshot.docs.map(snapshot => mapPayment(snapshot.id, snapshot.data()))
+
   return {
     docs,
     payments,
     customers: customersSnapshot.docs.map(snapshot => mapCustomer(snapshot.id, snapshot.data())),
-    services: servicesSnapshot.docs.map(snapshot => mapService(snapshot.id, snapshot.data())),
+    services,
     settings: settingsSnapshot.exists() ? mapSettings(settingsSnapshot.data()) : null,
   }
 }
 
-export function useBusinessData() {
+export type UseBusinessDataResult = {
+  docs: BusinessDoc[]
+  payments: PaymentRecord[]
+  customers: Customer[]
+  services: ServiceRecord[]
+  settings: SettingsData | null
+  dashboardReady: boolean
+  settingsLoaded: boolean
+  customersLoading: boolean
+  servicesLoading: boolean
+  isFromCache: boolean
+  error: Error | null
+  setLocalSettings: (next: SettingsData) => void
+  upsertLocalCustomer: (saved: Customer) => void
+  upsertLocalService: (saved: ServiceRecord) => void
+  updateLocalServiceActive: (serviceId: string, active: boolean) => void
+  attachDocumentItems: (docId: string, items: Item[]) => void
+}
+
+export function useBusinessData(): UseBusinessDataResult {
   const { db, user } = useRequiredFirebaseServices()
-  const key = ['independence-business-data', user.uid]
-  const [streamError, setStreamError] = useState<Error | null>(null)
-  const state = useSWR<BusinessState>(key, () => loadBusinessData(db, user.uid), { revalidateOnFocus: true, revalidateOnReconnect: true })
+  const [docs, setDocs] = useState<BusinessDoc[]>([])
+  const [payments, setPayments] = useState<PaymentRecord[]>([])
+  const [customers, setCustomers] = useState<Customer[]>([])
+  const [services, setServices] = useState<ServiceRecord[]>([])
+  const [settings, setSettings] = useState<SettingsData | null>(null)
+  const [docsLoaded, setDocsLoaded] = useState(false)
+  const [paymentsLoaded, setPaymentsLoaded] = useState(false)
+  const [settingsLoaded, setSettingsLoaded] = useState(false)
+  const [customersLoading, setCustomersLoading] = useState(true)
+  const [servicesLoading, setServicesLoading] = useState(true)
+  const [docsFromCache, setDocsFromCache] = useState(false)
+  const [paymentsFromCache, setPaymentsFromCache] = useState(false)
+  const [error, setError] = useState<Error | null>(null)
+
+  const docsMapRef = useRef<Map<string, BusinessDoc>>(new Map())
+  const paymentsMapRef = useRef<Map<string, PaymentRecord>>(new Map())
+
+  const attachDocumentItems = useCallback((docId: string, items: Item[]) => {
+    primeDocumentItemsCache(docId, items)
+    const existing = docsMapRef.current.get(docId)
+    if (!existing) return
+    docsMapRef.current.set(docId, { ...existing, items, itemsLoaded: true })
+    const nextDocs = Array.from(docsMapRef.current.values())
+    nextDocs.sort(compareDocsByDateDesc)
+    setDocs(nextDocs)
+  }, [])
 
   useEffect(() => {
-    const update = (partial: Partial<BusinessState>) => {
-      setStreamError(null)
-      void state.mutate(current => current ? { ...current, ...partial } : current, { revalidate: false })
-    }
-    const stopSettings = onSnapshot(doc(db, 'company_settings', 'main'), snapshot => update({ settings: snapshot.exists() ? mapSettings(snapshot.data()) : null }), setStreamError)
-    const stopCustomers = onSnapshot(collection(db, 'customers'), snapshot => update({ customers: snapshot.docs.map(item => mapCustomer(item.id, item.data())) }), setStreamError)
-    const stopServices = onSnapshot(collection(db, 'services'), snapshot => update({ services: snapshot.docs.map(item => mapService(item.id, item.data())) }), setStreamError)
-    const stopPayments = onSnapshot(collection(db, 'payments'), snapshot => update({ payments: snapshot.docs.map(item => mapPayment(item.id, item.data())) }), setStreamError)
-    const stopDocuments = onSnapshot(collection(db, 'documents'), snapshot => {
-      void Promise.all(snapshot.docs.map(item => mapDocument(db, item.id, item.data()))).then(docs => {
-        docs.sort((a, b) => b.date.localeCompare(a.date))
-        update({ docs })
-      }).catch(setStreamError)
-    }, setStreamError)
-    return () => { stopSettings(); stopCustomers(); stopServices(); stopPayments(); stopDocuments() }
-  }, [db, state.mutate])
+    let active = true
+    let hasReceivedDocs = false
+    let hasReceivedPayments = false
+    docsMapRef.current.clear()
+    paymentsMapRef.current.clear()
+    setDocsLoaded(false)
+    setPaymentsLoaded(false)
+    setSettingsLoaded(false)
+    setCustomersLoading(true)
+    setServicesLoading(true)
+    setError(null)
 
-  return { ...state, error: state.error ?? streamError }
+    // 1. Live incremental real-time listener for documents (metadata only; items load on demand)
+    const stopDocuments = onSnapshot(
+      collection(db, 'documents'),
+      snapshot => {
+        if (!active) return
+        // Avoid flashing empty state from an unpopulated cold cache before server responds
+        if (snapshot.empty && snapshot.metadata.fromCache && !hasReceivedDocs) {
+          return
+        }
+        hasReceivedDocs = true
+        const changes: IncrementalChange<BusinessDoc>[] = snapshot.docChanges().map(change => {
+          if (change.type === 'removed') {
+            documentItemsCache.delete(change.doc.id)
+            return { type: 'removed', id: change.doc.id }
+          }
+          const rawData = change.doc.data()
+          const nextItemIds = Array.isArray(rawData.itemIds) ? rawData.itemIds.map(String) : []
+          const prevDoc = docsMapRef.current.get(change.doc.id)
+          const reusableItems =
+            prevDoc?.itemsLoaded &&
+            buildItemIdsSignature(prevDoc.itemIds ?? []) === buildItemIdsSignature(nextItemIds)
+              ? prevDoc.items
+              : undefined
+          return {
+            type: change.type,
+            id: change.doc.id,
+            value: mapDocumentMetadata(change.doc.id, rawData, reusableItems),
+          }
+        })
+
+        const nextDocs =
+          changes.length > 0 || docsMapRef.current.size === 0
+            ? applyIncrementalMapChanges(docsMapRef.current, changes, compareDocsByDateDesc)
+            : Array.from(docsMapRef.current.values()).sort(compareDocsByDateDesc)
+
+        setDocs(nextDocs)
+        setDocsFromCache(snapshot.metadata.fromCache)
+        setDocsLoaded(true)
+        setError(null)
+
+        // Ensure rare legacy issued documents without a financialSnapshot still have exact totals
+        for (const docItem of nextDocs) {
+          if (docItem.status !== 'Draft' && !docItem.financialSnapshot && !docItem.itemsLoaded && (docItem.itemIds?.length ?? 0) > 0) {
+            void loadDocumentItems(db, docItem.id, docItem.itemIds)
+              .then(items => {
+                if (active) attachDocumentItems(docItem.id, items)
+              })
+              .catch(() => undefined)
+          }
+        }
+      },
+      err => {
+        if (!active) return
+        setError(err)
+        setDocsLoaded(true)
+      },
+    )
+
+    // 2. Live incremental real-time listener for payments (authoritative financial reconciliation)
+    const stopPayments = onSnapshot(
+      collection(db, 'payments'),
+      snapshot => {
+        if (!active) return
+        if (snapshot.empty && snapshot.metadata.fromCache && !hasReceivedPayments) {
+          return
+        }
+        hasReceivedPayments = true
+        const changes: IncrementalChange<PaymentRecord>[] = snapshot.docChanges().map(change => {
+          if (change.type === 'removed') {
+            return { type: 'removed', id: change.doc.id }
+          }
+          return {
+            type: change.type,
+            id: change.doc.id,
+            value: mapPayment(change.doc.id, change.doc.data()),
+          }
+        })
+
+        const nextPayments =
+          changes.length > 0 || paymentsMapRef.current.size === 0
+            ? applyIncrementalMapChanges(paymentsMapRef.current, changes)
+            : Array.from(paymentsMapRef.current.values())
+
+        setPayments(nextPayments)
+        setPaymentsFromCache(snapshot.metadata.fromCache)
+        setPaymentsLoaded(true)
+      },
+      err => {
+        if (!active) return
+        setError(err)
+        setPaymentsLoaded(true)
+      },
+    )
+
+    // 3. Concurrent one-time cached fetches for rarely-changing collections (0 continuous listeners)
+    void getDoc(doc(db, 'company_settings', 'main'))
+      .then(snapshot => {
+        if (!active) return
+        setSettings(snapshot.exists() ? mapSettings(snapshot.data()) : null)
+        setSettingsLoaded(true)
+      })
+      .catch(err => {
+        if (!active) return
+        setError(current => current ?? err)
+        setSettingsLoaded(true)
+      })
+
+    void getDocs(collection(db, 'customers'))
+      .then(snapshot => {
+        if (!active) return
+        setCustomers(snapshot.docs.map(item => mapCustomer(item.id, item.data())))
+        setCustomersLoading(false)
+      })
+      .catch(err => {
+        if (!active) return
+        setError(current => current ?? err)
+        setCustomersLoading(false)
+      })
+
+    void getDocs(collection(db, 'services'))
+      .then(async snapshot => {
+        if (!active) return
+        const loadedServices = snapshot.docs.map(item => mapService(item.id, item.data()))
+        setServices(loadedServices)
+        setServicesLoading(false)
+
+        // Seed missing default services in the background ONLY if any are absent
+        if (!ensuredServicesByUser.has(user.uid)) {
+          const missingIndexes = findMissingDefaultServiceIndexes(
+            new Set(loadedServices.map(service => service.id)),
+            defaultServiceIds,
+          )
+          ensuredServicesByUser.add(user.uid)
+          if (missingIndexes.length > 0) {
+            const created = await ensureMissingDefaultServices(db, user.uid, missingIndexes).catch(() => [])
+            if (active && created.length > 0) {
+              setServices(prev => {
+                const existingIds = new Set(prev.map(item => item.id))
+                return [...prev, ...created.filter(item => !existingIds.has(item.id))]
+              })
+            }
+          }
+        }
+      })
+      .catch(err => {
+        if (!active) return
+        setError(current => current ?? err)
+        setServicesLoading(false)
+      })
+
+    return () => {
+      active = false
+      stopDocuments()
+      stopPayments()
+    }
+  }, [db, user.uid, attachDocumentItems])
+
+  const setLocalSettings = useCallback((next: SettingsData) => {
+    setSettings(next)
+    setSettingsLoaded(true)
+  }, [])
+
+  const upsertLocalCustomer = useCallback((saved: Customer) => {
+    setCustomers(previous =>
+      previous.some(item => item.id === saved.id)
+        ? previous.map(item => (item.id === saved.id ? saved : item))
+        : [saved, ...previous],
+    )
+  }, [])
+
+  const upsertLocalService = useCallback((saved: ServiceRecord) => {
+    setServices(previous =>
+      previous.some(item => item.id === saved.id)
+        ? previous.map(item => (item.id === saved.id ? saved : item))
+        : [saved, ...previous],
+    )
+  }, [])
+
+  const updateLocalServiceActive = useCallback((serviceId: string, nextActive: boolean) => {
+    setServices(previous =>
+      previous.map(item => (item.id === serviceId ? { ...item, active: nextActive } : item)),
+    )
+  }, [])
+
+  return {
+    docs,
+    payments,
+    customers,
+    services,
+    settings,
+    dashboardReady: docsLoaded && paymentsLoaded,
+    settingsLoaded,
+    customersLoading,
+    servicesLoading,
+    isFromCache: docsFromCache || paymentsFromCache,
+    error,
+    setLocalSettings,
+    upsertLocalCustomer,
+    upsertLocalService,
+    updateLocalServiceActive,
+    attachDocumentItems,
+  }
 }
 
 const SAFE_LOCAL_ASSET_PATTERN = /^\/[a-zA-Z0-9/_\-.]+$/
@@ -646,11 +972,14 @@ export async function saveDocument(db: Firestore, input: BusinessDoc, settings: 
     transaction.set(docRef, rootData)
     const auditRef = doc(collection(db, 'audit_logs'))
     transaction.set(auditRef, { action: issue ? 'document_issued' : 'draft_saved', documentId: input.id, documentNumber: number, performedBy: userId, timestamp: serverTimestamp(), description: `${issue ? 'Issued' : 'Saved draft'} ${input.kind.toLowerCase()} ${number}` })
-    return {
+    const savedDoc: BusinessDoc = {
       ...input,
       number,
       status: displayStatus(finalStatus),
       amountPaid: 0,
+      itemIds: currentItemIds,
+      itemsLoaded: true,
+      storedGrandTotal: totals.grandTotal,
       signatureName: effectiveSignatureName,
       signatureStoragePath: cleanSignatureLink || undefined,
       vatRate: effectiveVatRate,
@@ -665,6 +994,10 @@ export async function saveDocument(db: Firestore, input: BusinessDoc, settings: 
           }
         : undefined,
     }
+    return savedDoc
+  }).then(saved => {
+    primeDocumentItemsCache(saved.id, saved.items)
+    return saved
   })
 }
 
@@ -869,6 +1202,7 @@ export async function recordPayment(db: Firestore, input: { invoiceId: string; r
     transaction.set(paymentAudit, { action: 'payment_recorded', documentId: input.receiptId, documentNumber: allocation.documentNumber, performedBy: userId, timestamp: serverTimestamp(), description: `Recorded N$ ${paymentSubtotal.toFixed(2)} against ${invoice.documentNumber}` })
     const invoiceAudit = doc(collection(db, 'audit_logs'))
     transaction.set(invoiceAudit, { action: 'invoice_balance_updated', documentId: input.invoiceId, documentNumber: String(invoice.documentNumber ?? ''), performedBy: userId, timestamp: serverTimestamp(), description: `Updated remaining balance to N$ ${remaining.toFixed(2)}` })
+    const receiptItems: Item[] = [{ id: receiptItemId, description: input.description || `Payment for ${invoice.documentNumber}`, quantity: 1, unitPrice: paymentSubtotal, discount: 0, vat: false }]
     return {
       id: input.receiptId,
       kind: 'Receipt' as const,
@@ -876,7 +1210,10 @@ export async function recordPayment(db: Firestore, input: { invoiceId: string; r
       date: input.date,
       dueDate: '',
       customer: mappedInvoiceCustomer,
-      items: [{ id: receiptItemId, description: input.description || `Payment for ${invoice.documentNumber}`, quantity: 1, unitPrice: paymentSubtotal, discount: 0, vat: false }],
+      items: receiptItems,
+      itemIds: [receiptItemId],
+      itemsLoaded: true,
+      storedGrandTotal: paymentSubtotal,
       notes: input.description,
       status: 'Issued' as const,
       amountPaid: paymentSubtotal,
@@ -898,5 +1235,8 @@ export async function recordPayment(db: Firestore, input: { invoiceId: string; r
         grandTotal: paymentSubtotal,
       },
     }
+  }).then(receipt => {
+    primeDocumentItemsCache(receipt.id, receipt.items)
+    return receipt
   })
 }

@@ -1,8 +1,23 @@
 'use client'
 
 import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app'
-import { getAuth, type Auth } from 'firebase/auth'
-import { getFirestore, initializeFirestore, type Firestore } from 'firebase/firestore'
+import {
+  browserLocalPersistence,
+  browserPopupRedirectResolver,
+  browserSessionPersistence,
+  getAuth,
+  initializeAuth,
+  inMemoryPersistence,
+  type Auth,
+} from 'firebase/auth'
+import {
+  getFirestore,
+  initializeFirestore,
+  memoryLocalCache,
+  persistentLocalCache,
+  persistentMultipleTabManager,
+  type Firestore,
+} from 'firebase/firestore'
 
 const firebaseConfig = (apiKey: string) => ({
   apiKey,
@@ -16,11 +31,34 @@ const firebaseConfig = (apiKey: string) => ({
 
 let cachedServices: { app: FirebaseApp; auth: Auth; db: Firestore } | undefined
 
+function createAuth(app: FirebaseApp): Auth {
+  try {
+    return initializeAuth(app, {
+      persistence: [browserLocalPersistence, browserSessionPersistence, inMemoryPersistence],
+      popupRedirectResolver: browserPopupRedirectResolver,
+    })
+  } catch {
+    return getAuth(app)
+  }
+}
+
 function createFirestore(app: FirebaseApp): Firestore {
   try {
-    return initializeFirestore(app, { experimentalAutoDetectLongPolling: true })
+    return initializeFirestore(app, {
+      localCache: persistentLocalCache({
+        tabManager: persistentMultipleTabManager(),
+      }),
+      experimentalAutoDetectLongPolling: true,
+    })
   } catch {
-    return getFirestore(app)
+    try {
+      return initializeFirestore(app, {
+        localCache: memoryLocalCache(),
+        experimentalAutoDetectLongPolling: true,
+      })
+    } catch {
+      return getFirestore(app)
+    }
   }
 }
 
@@ -31,7 +69,7 @@ export function getFirebaseServices(apiKey: string) {
   }
   if (!cachedServices) {
     const app = getApps().length ? getApp() : initializeApp(firebaseConfig(cleanedKey))
-    cachedServices = { app, auth: getAuth(app), db: createFirestore(app) }
+    cachedServices = { app, auth: createAuth(app), db: createFirestore(app) }
   }
   return cachedServices
 }
