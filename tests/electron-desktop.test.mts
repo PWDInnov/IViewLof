@@ -6,23 +6,36 @@ import { createRequire } from 'node:module'
 
 const require = createRequire(import.meta.url)
 const policy = require('../electron/url-policy.cjs') as {
+  PRODUCTION_APP_URL: string
+  PRODUCTION_APP_ORIGIN: string
   validateDesktopAppUrl: (rawUrl: unknown, options?: { allowLocalhost?: boolean }) => { ok: boolean; url?: string; origin?: string; error?: string }
   isAllowedMainNavigation: (targetUrl: string, appOrigin: string, options?: { allowLocalhost?: boolean }) => boolean
   isSafeExternalUrl: (rawUrl: string) => boolean
   sanitizeDownloadFilename: (rawName: string, fallback?: string) => string
 }
 
-test('Desktop URL validator enforces HTTPS in production and blocks unsafe schemes or hosts', () => {
-  const valid = policy.validateDesktopAppUrl('https://manager.independenceviewloft.com/dashboard#section')
-  assert.equal(valid.ok, true)
-  assert.equal(valid.origin, 'https://manager.independenceviewloft.com')
-  assert.equal(valid.url, 'https://manager.independenceviewloft.com/dashboard')
+const OFFICIAL_PRODUCTION_URL = 'https://business-manager-mvp-build.vercel.app/'
+const OFFICIAL_PRODUCTION_ORIGIN = 'https://business-manager-mvp-build.vercel.app'
 
-  assert.equal(policy.validateDesktopAppUrl('http://manager.independenceviewloft.com').ok, false)
+test('Desktop URL validator enforces HTTPS in production and accepts official production URL', () => {
+  assert.equal(policy.PRODUCTION_APP_URL, OFFICIAL_PRODUCTION_URL)
+  assert.equal(policy.PRODUCTION_APP_ORIGIN, OFFICIAL_PRODUCTION_ORIGIN)
+
+  const prod = policy.validateDesktopAppUrl(OFFICIAL_PRODUCTION_URL)
+  assert.equal(prod.ok, true)
+  assert.equal(prod.origin, OFFICIAL_PRODUCTION_ORIGIN)
+  assert.equal(prod.url, OFFICIAL_PRODUCTION_URL)
+
+  const valid = policy.validateDesktopAppUrl('https://business-manager-mvp-build.vercel.app/dashboard#section')
+  assert.equal(valid.ok, true)
+  assert.equal(valid.origin, OFFICIAL_PRODUCTION_ORIGIN)
+  assert.equal(valid.url, 'https://business-manager-mvp-build.vercel.app/dashboard')
+
+  assert.equal(policy.validateDesktopAppUrl('http://business-manager-mvp-build.vercel.app/').ok, false)
   assert.equal(policy.validateDesktopAppUrl('http://localhost:3000').ok, false)
   assert.equal(policy.validateDesktopAppUrl('file:///etc/passwd').ok, false)
   assert.equal(policy.validateDesktopAppUrl('javascript:alert(1)').ok, false)
-  assert.equal(policy.validateDesktopAppUrl('https://user:pass@manager.independenceviewloft.com').ok, false)
+  assert.equal(policy.validateDesktopAppUrl('https://user:pass@business-manager-mvp-build.vercel.app/').ok, false)
   assert.equal(policy.validateDesktopAppUrl('https://169.254.169.254/latest/meta-data').ok, false)
   assert.equal(policy.validateDesktopAppUrl('').ok, false)
 
@@ -33,18 +46,18 @@ test('Desktop URL validator enforces HTTPS in production and blocks unsafe schem
   assert.equal(policy.validateDesktopAppUrl('http://example.com', { allowLocalhost: true }).ok, false)
 })
 
-test('Main-window navigation allowlist permits only configured app origin and trusted Firebase Auth hosts', () => {
-  const origin = 'https://manager.independenceviewloft.com'
+test('Main-window navigation allowlist permits official production origin and trusted Firebase Auth hosts only', () => {
+  assert.equal(policy.isAllowedMainNavigation('https://business-manager-mvp-build.vercel.app/', OFFICIAL_PRODUCTION_ORIGIN), true)
+  assert.equal(policy.isAllowedMainNavigation('https://business-manager-mvp-build.vercel.app/api/documents/delete', OFFICIAL_PRODUCTION_ORIGIN), true)
+  assert.equal(policy.isAllowedMainNavigation('https://independenceviewloft.firebaseapp.com/__/auth/handler', OFFICIAL_PRODUCTION_ORIGIN), true)
+  assert.equal(policy.isAllowedMainNavigation('https://accounts.google.com/o/oauth2/v2/auth', OFFICIAL_PRODUCTION_ORIGIN), true)
 
-  assert.equal(policy.isAllowedMainNavigation('https://manager.independenceviewloft.com/', origin), true)
-  assert.equal(policy.isAllowedMainNavigation('https://manager.independenceviewloft.com/api/documents/delete', origin), true)
-  assert.equal(policy.isAllowedMainNavigation('https://independenceviewloft.firebaseapp.com/__/auth/handler', origin), true)
-  assert.equal(policy.isAllowedMainNavigation('https://accounts.google.com/o/oauth2/v2/auth', origin), true)
-
-  assert.equal(policy.isAllowedMainNavigation('https://evil.example.com/', origin), false)
-  assert.equal(policy.isAllowedMainNavigation('http://manager.independenceviewloft.com/', origin), false)
-  assert.equal(policy.isAllowedMainNavigation('javascript:alert(1)', origin), false)
-  assert.equal(policy.isAllowedMainNavigation('file:///C:/Windows/win.ini', origin), false)
+  // External websites (including other vercel.app subdomains) are blocked from in-app navigation so they open in default browser
+  assert.equal(policy.isAllowedMainNavigation('https://other-app.vercel.app/', OFFICIAL_PRODUCTION_ORIGIN), false)
+  assert.equal(policy.isAllowedMainNavigation('https://evil.example.com/', OFFICIAL_PRODUCTION_ORIGIN), false)
+  assert.equal(policy.isAllowedMainNavigation('http://business-manager-mvp-build.vercel.app/', OFFICIAL_PRODUCTION_ORIGIN), false)
+  assert.equal(policy.isAllowedMainNavigation('javascript:alert(1)', OFFICIAL_PRODUCTION_ORIGIN), false)
+  assert.equal(policy.isAllowedMainNavigation('file:///C:/Windows/win.ini', OFFICIAL_PRODUCTION_ORIGIN), false)
 })
 
 test('External URL guard permits only HTTPS and mailto links', () => {
@@ -66,16 +79,24 @@ test('Download filename sanitizer preserves document PDF names and strips path t
   assert.equal(policy.sanitizeDownloadFilename(''), 'document.pdf')
 })
 
-test('Electron desktop bundle configuration excludes server secrets and ships hardened webPreferences', () => {
+test('Electron desktop bundle uses official production URL, excludes server secrets, and ships hardened webPreferences', () => {
   const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..')
+  const desktopConfig = JSON.parse(fs.readFileSync(path.join(root, 'electron', 'desktop-config.json'), 'utf8')) as {
+    appName: string
+    defaultAppUrl: string
+  }
   const mainSource = fs.readFileSync(path.join(root, 'electron', 'main.cjs'), 'utf8')
   const builderConfig = fs.readFileSync(path.join(root, 'electron-builder.yml'), 'utf8')
+
+  assert.equal(desktopConfig.appName, 'Independence View Loft Business Manager')
+  assert.equal(desktopConfig.defaultAppUrl, OFFICIAL_PRODUCTION_URL)
 
   assert.ok(mainSource.includes('nodeIntegration: false'))
   assert.ok(mainSource.includes('contextIsolation: true'))
   assert.ok(mainSource.includes('sandbox: true'))
   assert.ok(mainSource.includes('webSecurity: true'))
   assert.ok(mainSource.includes('allowRunningInsecureContent: false'))
+  assert.ok(!mainSource.includes('certificate-error'))
   assert.ok(!mainSource.includes('server-delete-auth'))
   assert.ok(!mainSource.includes('DELETE_DOCUMENT_PASSWORD'))
 

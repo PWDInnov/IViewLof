@@ -2,6 +2,9 @@
 
 const path = require('node:path')
 
+const PRODUCTION_APP_URL = 'https://business-manager-mvp-build.vercel.app/'
+const PRODUCTION_APP_ORIGIN = 'https://business-manager-mvp-build.vercel.app'
+
 const ALLOWED_AUTH_HOSTS = new Set([
   'independenceviewloft.firebaseapp.com',
   'independenceviewloft.web.app',
@@ -89,7 +92,9 @@ function isAllowedMainNavigation(targetUrl, appOrigin, options = {}) {
 
   if (parsed.username || parsed.password) return false
 
-  if (parsed.origin === appOrigin) {
+  const expectedOrigin = appOrigin || PRODUCTION_APP_ORIGIN
+
+  if (parsed.origin === expectedOrigin) {
     if (parsed.protocol === 'https:') return true
     if (allowLocalhost && parsed.protocol === 'http:' && isLocalhostHost(parsed.hostname)) {
       return true
@@ -137,6 +142,8 @@ function sanitizeDownloadFilename(rawName, fallback = 'document.pdf') {
 }
 
 module.exports = {
+  PRODUCTION_APP_URL,
+  PRODUCTION_APP_ORIGIN,
   ALLOWED_AUTH_HOSTS,
   validateDesktopAppUrl,
   isAllowedMainNavigation,
