@@ -1,6 +1,7 @@
 'use client'
 
 import { useCallback, useEffect, useRef, useState } from 'react'
+import type { User } from 'firebase/auth'
 import {
   collection, doc, getDoc, getDocs, onSnapshot, query, runTransaction, serverTimestamp,
   where, type DocumentData, type Firestore,
@@ -403,6 +404,7 @@ export type UseBusinessDataResult = {
   upsertLocalService: (saved: ServiceRecord) => void
   updateLocalServiceActive: (serviceId: string, active: boolean) => void
   attachDocumentItems: (docId: string, items: Item[]) => void
+  removeDeletedRecords: (deletedDocIds: string[], deletedPaymentIds: string[]) => void
 }
 
 export function useBusinessData(): UseBusinessDataResult {
@@ -631,6 +633,31 @@ export function useBusinessData(): UseBusinessDataResult {
     )
   }, [])
 
+  const removeDeletedRecords = useCallback((deletedDocIds: string[], deletedPaymentIds: string[]) => {
+    let docsChanged = false
+    for (const id of deletedDocIds) {
+      documentItemsCache.delete(id)
+      if (docsMapRef.current.delete(id)) {
+        docsChanged = true
+      }
+    }
+    if (docsChanged) {
+      const nextDocs = Array.from(docsMapRef.current.values())
+      nextDocs.sort(compareDocsByDateDesc)
+      setDocs(nextDocs)
+    }
+
+    let paymentsChanged = false
+    for (const id of deletedPaymentIds) {
+      if (paymentsMapRef.current.delete(id)) {
+        paymentsChanged = true
+      }
+    }
+    if (paymentsChanged) {
+      setPayments(Array.from(paymentsMapRef.current.values()))
+    }
+  }, [])
+
   return {
     docs,
     payments,
@@ -648,6 +675,7 @@ export function useBusinessData(): UseBusinessDataResult {
     upsertLocalService,
     updateLocalServiceActive,
     attachDocumentItems,
+    removeDeletedRecords,
   }
 }
 
@@ -1240,3 +1268,70 @@ export async function recordPayment(db: Firestore, input: { invoiceId: string; r
     return receipt
   })
 }
+
+export type DeleteDocumentResult = {
+  documentId: string
+  documentNumber: string
+  documentType: 'Invoice' | 'Quotation' | 'Receipt'
+  deletedDocumentIds: string[]
+  deletedPaymentIds: string[]
+  updatedInvoiceId: string | null
+}
+
+/**
+ * Permanently deletes a saved Invoice, Quotation, or Receipt via the server-side
+ * administrator deletion endpoint. Password verification and active administrator
+ * checks occur strictly on the server before Firestore records are deleted.
+ */
+export async function deleteSavedDocument(
+  user: User,
+  documentId: string,
+  password: string,
+): Promise<DeleteDocumentResult> {
+  const idToken = await user.getIdToken()
+  let response: Response
+  try {
+    response = await fetch('/api/documents/delete', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${idToken}`,
+      },
+      body: JSON.stringify({ documentId, password }),
+    })
+  } catch {
+    throw new Error('Network error while contacting the server. No records were deleted.')
+  }
+
+  let payload: Record<string, unknown> | null = null
+  try {
+    payload = (await response.json()) as Record<string, unknown>
+  } catch {
+    payload = null
+  }
+
+  if (!response.ok || payload?.ok !== true) {
+    const serverMessage =
+      typeof payload?.error === 'string' && payload.error.trim()
+        ? payload.error.trim()
+        : 'Unable to delete this document. Please try again.'
+    throw new Error(serverMessage)
+  }
+
+  return {
+    documentId: String(payload.documentId ?? documentId),
+    documentNumber: String(payload.documentNumber ?? ''),
+    documentType:
+      payload.documentType === 'Quotation' || payload.documentType === 'Receipt'
+        ? payload.documentType
+        : 'Invoice',
+    deletedDocumentIds: Array.isArray(payload.deletedDocumentIds)
+      ? payload.deletedDocumentIds.map(String)
+      : [documentId],
+    deletedPaymentIds: Array.isArray(payload.deletedPaymentIds)
+      ? payload.deletedPaymentIds.map(String)
+      : [],
+    updatedInvoiceId: typeof payload.updatedInvoiceId === 'string' ? payload.updatedInvoiceId : null,
+  }
+}
+

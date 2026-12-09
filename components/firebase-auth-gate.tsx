@@ -1,12 +1,26 @@
 'use client'
 
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { createContext, useContext, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { browserLocalPersistence, inMemoryPersistence, onAuthStateChanged, sendPasswordResetEmail, setPersistence, signInWithEmailAndPassword, signOut, type User } from 'firebase/auth'
 import { doc, onSnapshot, serverTimestamp, updateDoc } from 'firebase/firestore'
 import { useFirebaseServices } from '@/lib/firebase-context'
 
 type Profile = { fullName?: string; email?: string; role: string; active: boolean }
 type AuthState = 'loading' | 'signed-out' | 'unauthorized' | 'authorized' | 'error'
+
+type AdministratorAccessValue = {
+  isActiveAdmin: boolean
+  role: string
+}
+
+const AdministratorAccessContext = createContext<AdministratorAccessValue>({
+  isActiveAdmin: false,
+  role: '',
+})
+
+export function useAdministratorAccess(): AdministratorAccessValue {
+  return useContext(AdministratorAccessContext)
+}
 
 export function FirebaseAuthGate({ children }: { children: ReactNode }) {
   const { services, configError } = useFirebaseServices()
@@ -132,7 +146,13 @@ export function FirebaseAuthGate({ children }: { children: ReactNode }) {
     }
   }
 
-  if (state === 'authorized' && user && profile) return <>{children}</>
+  if (state === 'authorized' && user && profile) {
+    return (
+      <AdministratorAccessContext.Provider value={{ isActiveAdmin: true, role: profile.role }}>
+        {children}
+      </AdministratorAccessContext.Provider>
+    )
+  }
   if (state === 'loading') return <main className="auth-screen"><div className="auth-card auth-loading"><span className="auth-spinner"/><p>Checking administrator access…</p></div></main>
   if (state === 'error') return <main className="auth-screen"><div className="auth-card"><h1>Business Manager</h1><p>The portal is temporarily unavailable. Please try again later or contact your administrator.</p></div></main>
   if (state === 'unauthorized' && user) return <main className="auth-screen"><div className="auth-card"><h1>Administrator access required</h1><p>Your account does not have permission to access this portal. Please contact your company administrator for assistance.</p><button className="primary-action auth-submit" onClick={() => services && signOut(services.auth)}>Sign out</button></div></main>

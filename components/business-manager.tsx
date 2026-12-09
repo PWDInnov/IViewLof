@@ -1,10 +1,12 @@
 'use client'
 
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { jsPDF } from 'jspdf'
 import { signOut } from 'firebase/auth'
-import { useBusinessData, findDuplicateCustomer, loadDocumentItems, recordPayment, saveCompanySettings, saveCustomer as persistCustomer, saveDocument as persistDocument, saveService as persistService, setServiceActive, updateQuotationStatus, useImageLink } from '@/lib/business-data'
+import { useAdministratorAccess } from '@/components/firebase-auth-gate'
+import { useBusinessData, deleteSavedDocument, findDuplicateCustomer, loadDocumentItems, recordPayment, saveCompanySettings, saveCustomer as persistCustomer, saveDocument as persistDocument, saveService as persistService, setServiceActive, updateQuotationStatus, useImageLink } from '@/lib/business-data'
 import { buildCustomerFinancialSummaries, getCustomerFinancialSummary, paginateItems } from '@/lib/data-cache'
+import { buildDocumentDeletionImpact, type DeletableDocSummary } from '@/lib/document-deletion'
 import { useRequiredFirebaseServices } from '@/lib/firebase-context'
 import {
   calculateInvoiceStatusAndBalance,
@@ -33,8 +35,8 @@ import { renderBusinessDocumentPdf } from '@/lib/pdf-layout'
 import { buildReceiptPresentationData } from '@/lib/receipt-presentation'
 import { toSafeUserError } from '@/lib/safe-error'
 import {
-  CalendarDays, Check, ChevronDown, Clock3, Coins, Download, FileCheck2, FilePlus2,
-  FileText, History, Landmark, Mail, MapPin, Menu, MoreHorizontal, Plus, Printer,
+  AlertTriangle, CalendarDays, Check, ChevronDown, Clock3, Coins, Download, FileCheck2, FilePlus2,
+  FileText, History, Landmark, Lock, Mail, MapPin, Menu, MoreHorizontal, Plus, Printer,
   ReceiptText, Search, Settings, Share2, Trash2, Users, X,
 } from 'lucide-react'
 
@@ -129,6 +131,7 @@ const HISTORY_PAGE_SIZE = 6
 
 export function BusinessManager() {
   const { db, auth, user } = useRequiredFirebaseServices()
+  const { isActiveAdmin } = useAdministratorAccess()
   const cloud = useBusinessData()
   const docs = cloud.docs
   const payments = cloud.payments
@@ -154,6 +157,12 @@ export function BusinessManager() {
   const [showPayment, setShowPayment] = useState(false)
   const [paymentAmount, setPaymentAmount] = useState('')
   const [paymentMethod, setPaymentMethod] = useState('Bank Transfer')
+  const [deleteTarget, setDeleteTarget] = useState<BusinessDoc | null>(null)
+  const [deletePassword, setDeletePassword] = useState('')
+  const [deleteConfirmed, setDeleteConfirmed] = useState(false)
+  const [deleteError, setDeleteError] = useState('')
+  const [deleting, setDeleting] = useState(false)
+  const deletingRef = useRef(false)
   const currentIdRef = useRef(current.id)
   currentIdRef.current = current.id
 
@@ -388,6 +397,40 @@ export function BusinessManager() {
     receiptStatusById,
   ])
 
+  const deletionImpact = useMemo(() => {
+    if (!deleteTarget) return null
+    const toSummary = (docItem: BusinessDoc): DeletableDocSummary => {
+      const rec = reconciliation.byId.get(docItem.id)
+      const grandTotal =
+        docItem.status === 'Draft' && !docItem.itemsLoaded && typeof docItem.storedGrandTotal === 'number'
+          ? docItem.storedGrandTotal
+          : (rec?.financials.grandTotal ?? resolveDocumentFinancials(docItem).grandTotal)
+      return {
+        id: docItem.id,
+        kind: docItem.kind,
+        number: docItem.number || 'Draft',
+        status: rec?.status ?? docItem.status,
+        date: docItem.date,
+        dueDate: docItem.dueDate,
+        customerName: docItem.customer.name,
+        customerCompany: docItem.customer.company,
+        grandTotal,
+        amountPaid: rec?.amountPaid ?? docItem.amountPaid,
+        relatedInvoiceId: docItem.relatedInvoice,
+        paymentId: docItem.paymentId,
+        originalQuotationId: docItem.originalQuotationId,
+      }
+    }
+    const allSummaries = docs.map(toSummary)
+    const targetSummary = allSummaries.find(item => item.id === deleteTarget.id) ?? toSummary(deleteTarget)
+    return buildDocumentDeletionImpact({
+      target: targetSummary,
+      allDocs: allSummaries,
+      payments,
+      asOfDate: todayDate,
+    })
+  }, [deleteTarget, docs, payments, reconciliation.byId, todayDate])
+
   const openHistoryDocument = useCallback((docItem: BusinessDoc) => {
     setCurrent({ ...docItem })
     setMobilePreview(false)
@@ -565,6 +608,93 @@ export function BusinessManager() {
     setCustomerSelect(false)
     setCurrent({ id: crypto.randomUUID(), kind, number: '', date: getLocalDateString(), dueDate: '', relatedInvoice: '', customer: cloneCustomerSnapshot(emptyCustomer), items: [newItem()], itemsLoaded: true, notes: '', status: 'Draft', amountPaid: 0, reference: '', signatureName: '', signatureStoragePath: undefined, vatRegistered: settings.vatRegistered, vatRate: settings.vatRate, vatInclusive: settings.vatInclusive })
     setNotice('Started a new document. A document number will be assigned when saved.')
+  }
+  function openDeleteDialog(docItem: BusinessDoc) {
+    if (!isActiveAdmin) {
+      setNotice('Only active administrators may permanently delete documents.')
+      return
+    }
+    if (!docById.has(docItem.id)) {
+      setNotice('Only saved documents can be permanently deleted.')
+      return
+    }
+    setDeletePassword('')
+    setDeleteConfirmed(false)
+    setDeleteError('')
+    setDeleteTarget(docItem)
+  }
+  function closeDeleteDialog() {
+    if (deletingRef.current) return
+    setDeleteTarget(null)
+    setDeletePassword('')
+    setDeleteConfirmed(false)
+    setDeleteError('')
+  }
+  async function confirmPermanentDelete(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!deleteTarget || !isActiveAdmin || deletingRef.current) return
+    if (!deleteConfirmed) {
+      setDeleteError('Confirm that you understand this deletion is permanent before continuing.')
+      return
+    }
+    if (!deletePassword) {
+      setDeleteError('Enter the deletion password to authorize permanent deletion.')
+      return
+    }
+
+    deletingRef.current = true
+    setDeleting(true)
+    setDeleteError('')
+    try {
+      const result = await deleteSavedDocument(user, deleteTarget.id, deletePassword)
+      cloud.removeDeletedRecords(result.deletedDocumentIds, result.deletedPaymentIds)
+
+      if (result.deletedDocumentIds.includes(currentIdRef.current)) {
+        const nextKind = current.kind
+        setCustomerSelect(false)
+        setCurrent({
+          id: crypto.randomUUID(),
+          kind: nextKind,
+          number: '',
+          date: getLocalDateString(),
+          dueDate: '',
+          relatedInvoice: '',
+          customer: cloneCustomerSnapshot(emptyCustomer),
+          items: [newItem()],
+          itemsLoaded: true,
+          notes: '',
+          status: 'Draft',
+          amountPaid: 0,
+          reference: '',
+          signatureName: '',
+          signatureStoragePath: undefined,
+          vatRegistered: settings.vatRegistered,
+          vatRate: settings.vatRate,
+          vatInclusive: settings.vatInclusive,
+        })
+      }
+
+      const linkedReceiptsRemoved = Math.max(0, result.deletedDocumentIds.length - 1)
+      const linkedPaymentsRemoved = result.deletedPaymentIds.length
+      const docLabel = result.documentNumber ? `${result.documentType} ${result.documentNumber}` : result.documentType
+      let summaryNote = `${docLabel} was permanently deleted.`
+      if (result.documentType === 'Receipt' && result.updatedInvoiceId) {
+        summaryNote = `${docLabel} and its linked payment were permanently deleted. Parent invoice balance has been recalculated.`
+      } else if (linkedReceiptsRemoved > 0 || linkedPaymentsRemoved > 0) {
+        summaryNote = `${docLabel} was permanently deleted along with ${linkedPaymentsRemoved} linked payment${linkedPaymentsRemoved === 1 ? '' : 's'} and ${linkedReceiptsRemoved} linked receipt${linkedReceiptsRemoved === 1 ? '' : 's'}.`
+      }
+
+      setDeleteTarget(null)
+      setDeletePassword('')
+      setDeleteConfirmed(false)
+      setDeleteError('')
+      setNotice(summaryNote)
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : 'Unable to delete this document. Please try again.')
+    } finally {
+      deletingRef.current = false
+      setDeleting(false)
+    }
   }
   async function commitSettings() {
     setSaving(true)
@@ -984,7 +1114,7 @@ export function BusinessManager() {
         ) : (
           <article className="paper-preview" id="document-preview"><div className={`paper-brand-banner ${current.kind === 'Invoice' || current.kind === 'Quotation' ? 'paper-brand-banner-building' : ''}`}>{(current.kind === 'Invoice' || current.kind === 'Quotation') && <img className="paper-header-building" src={HEADER_BUILDING_SRC} alt="" aria-hidden="true" />}<div className="paper-brand-large" role="img" aria-label="Independence View Loft Tours and Shuttle logo"><img src="/company-logo.jpg" alt="" /></div><div className="paper-company-strip"><strong>{documentCompany.businessName}</strong><span>{documentCompany.phone || 'Telephone not set'}</span><span>{documentCompany.email || 'Email not set'}</span><span>{documentCompany.address || 'Business address not set'}</span></div></div><div className="paper-parties"><div className="bill-to"><strong>BILL TO</strong><b>{current.customer.company || current.customer.name || 'Customer / Company'}</b><span>{current.customer.name && current.customer.company ? current.customer.name : ''}</span><span>{current.customer.address || 'Customer address'}</span><span>{current.customer.email || 'Customer email'}</span><span>{current.customer.phone || 'Customer phone'}</span></div><div className="paper-title-row"><h3>{current.kind.toUpperCase()}</h3><div className="paper-meta"><span><b>{current.kind} No:</b> {current.number || 'Assigned on save'}</span><span><b>Date:</b> {dateLabel(current.date)}</span><span><b>{current.kind === 'Quotation' ? 'Valid Until' : 'Due Date'}:</b> {dateLabel(current.dueDate)}</span></div></div></div><table className="paper-table"><thead><tr><th>#</th><th>Description</th><th>Qty</th><th>Unit price</th><th>Amount</th></tr></thead><tbody>{loadingItemsDocId === current.id && !current.itemsLoaded ? <tr><td colSpan={5}>Loading service items…</td></tr> : current.items.map((item, i) => <tr key={item.id}><td>{i + 1}</td><td>{item.description || 'Service description'}</td><td>{item.quantity}</td><td>{money(item.unitPrice)}</td><td>{money(calculateLineDisplayAmount(item))}</td></tr>)}</tbody></table><div className="paper-total"><div><span>Subtotal</span><b>{money(totals.subtotal)}</b></div>{current.vatRegistered && <div><span>VAT ({current.vatRate}%)</span><b>{money(totals.vatTotal)}</b></div>}<div className="paper-grand"><span>Grand Total</span><b>{money(totals.grandTotal)}</b></div>{current.kind === 'Invoice' && <div><span>Amount paid</span><b>{money(currentAmountPaid)}</b></div>}</div><div className="paper-bottom"><section className="paper-bank-details"><b>BANK DETAILS</b><span>Account Name: {documentCompany.accountName || 'Not set'}</span><span>Bank: {documentCompany.bank || 'Not set'}</span><span>Account No: {documentCompany.accountNumber || 'Not set'}</span><span>Branch: {documentCompany.branch || 'Not set'}</span><span>Branch Code: {documentCompany.branchCode || 'Not set'}</span><span>SWIFT: {documentCompany.swift || 'Not set'}</span></section><section className="paper-signature-card"><b>SIGNATURE &amp; COMPANY STAMP</b><div className="signature-stage">{signatureImage.url ? <img className="signature-image" src={signatureImage.url} alt="Authorized signature" referrerPolicy="no-referrer" onError={signatureImage.onError} onLoad={signatureImage.onLoad}/> : <span className="signature-placeholder">Signature image or handwritten signature</span>}{stampImage.url ? <img className="company-stamp-image" src={stampImage.url} alt="Company stamp over the signature" referrerPolicy="no-referrer" onError={stampImage.onError} onLoad={stampImage.onLoad}/> : <span className="company-stamp-placeholder">Company stamp</span>}</div><span className="signature-name-preview">Signature: {effectiveSignatureName || 'Authorized representative'}</span><span>Date: {dateLabel(current.date)}</span></section></div><section className="paper-notes"><b>Notes &amp; Terms</b><span>{current.notes || documentCompany.paymentTerms}</span></section>{current.kind === 'Quotation' && <div className="acceptance-box"><b>Customer acceptance</b><span>I accept this quotation and the terms above.</span><span>Signature: _________________________________ &nbsp; Date: ______________</span></div>}<footer className="paper-footer">Thank you for your business · {documentCompany.businessName}</footer></article>
         )}
-        <div className="preview-actions">{current.kind !== 'Receipt' && <><button className="primary-action" onClick={() => saveDoc(false)} disabled={saving || currentLocked}><FileText size={15}/> Save Draft</button><button className="gold-action" onClick={() => saveDoc(true)} disabled={saving || currentLocked}><Check size={15}/> Save &amp; Issue</button></>}<button className="action-outline" onClick={downloadPdf}><Download size={15}/> PDF</button><button className="action-outline print-action" onClick={() => window.print()}><Printer size={15}/> Print</button><button className="action-outline share-action" onClick={sharePdf}><Share2 size={15}/> Share</button><button className="action-outline" onClick={clearForm}><Trash2 size={15}/> Clear</button></div>
+        <div className="preview-actions">{current.kind !== 'Receipt' && <><button className="primary-action" onClick={() => saveDoc(false)} disabled={saving || currentLocked}><FileText size={15}/> Save Draft</button><button className="gold-action" onClick={() => saveDoc(true)} disabled={saving || currentLocked}><Check size={15}/> Save &amp; Issue</button></>}<button className="action-outline" onClick={downloadPdf}><Download size={15}/> PDF</button><button className="action-outline print-action" onClick={() => window.print()}><Printer size={15}/> Print</button><button className="action-outline share-action" onClick={sharePdf}><Share2 size={15}/> Share</button><button className="action-outline" onClick={clearForm}><Trash2 size={15}/> Clear</button>{isActiveAdmin && existingSavedDoc && <button className="action-outline delete-doc-action" onClick={() => openDeleteDialog(existingSavedDoc)} disabled={saving || deleting} title={`Permanently delete ${existingSavedDoc.kind.toLowerCase()} ${existingSavedDoc.number || ''}`}><Trash2 size={15}/> Delete</button>}</div>
       </section>
     </section>
     {notice && <div className="toast-message" role="status">{notice}<button onClick={() => setNotice('')} aria-label="Dismiss notification"><X size={15}/></button></div>}
@@ -992,6 +1122,99 @@ export function BusinessManager() {
     {showSettings && <div className="modal-backdrop" onClick={event => { if (event.target === event.currentTarget) setShowSettings(false) }}><section className="modal-card settings-modal" role="dialog" aria-modal="true" aria-labelledby="settings-title"><div className="modal-header"><div><h2 id="settings-title">Company Settings</h2><p>These details appear on newly created documents.</p></div><button className="icon-button" onClick={() => setShowSettings(false)} aria-label="Close settings"><X/></button></div><div className="settings-scroll"><h3>Company information</h3><div className="form-grid"><SettingField label="Business name" field="businessName" settings={settings} setSettings={setSettings}/><SettingField label="Trading name" field="tradingName" settings={settings} setSettings={setSettings}/><SettingField label="Physical address" field="address" settings={settings} setSettings={setSettings}/><SettingField label="Postal address" field="postalAddress" settings={settings} setSettings={setSettings}/><SettingField label="Telephone" field="phone" settings={settings} setSettings={setSettings}/><SettingField label="Email" field="email" settings={settings} setSettings={setSettings}/><SettingField label="Website" field="website" settings={settings} setSettings={setSettings}/><SettingField label="Registration number" field="registration" settings={settings} setSettings={setSettings}/><SettingField label="VAT number" field="vatNumber" settings={settings} setSettings={setSettings}/></div><Field label="Company stamp image link (Dropbox, URL, or /company-stamp.png)" type="url" value={settings.stampStoragePath} onChange={value => setSettings({ ...settings, stampStoragePath: value })} placeholder="/company-stamp.png or https://www.dropbox.com/..." disabled={saving}/>{settingsStampImage.url && <div className="stamp-settings-preview"><img src={settingsStampImage.url} alt="Current company stamp" referrerPolicy="no-referrer" onError={settingsStampImage.onError} onLoad={settingsStampImage.onLoad}/><button className="action-outline" onClick={removeCompanyStamp} disabled={saving}>Remove stamp</button></div>}{settingsStampImage.usedFallback && <p className="storage-warning" role="status">The stamp link could not be loaded. The default stamp is shown as a fallback.</p>}{settingsStampImage.error && !settingsStampImage.usedFallback && <p className="storage-warning" role="status">{settingsStampImage.error}</p>}<h3>Signature</h3><div className="form-grid"><Field label="Signatory name" value={settings.signatureName} onChange={value => setSettings({ ...settings, signatureName: value })} placeholder="Authorized representative" disabled={saving}/><Field label="Signature image link (Dropbox or URL)" type="url" value={settings.signatureStoragePath} onChange={value => setSettings({ ...settings, signatureStoragePath: value })} placeholder="https://www.dropbox.com/..." disabled={saving}/></div>{settingsSignatureImage.url && <div className="stamp-settings-preview"><img src={settingsSignatureImage.url} alt="Current signature" referrerPolicy="no-referrer" onError={settingsSignatureImage.onError} onLoad={settingsSignatureImage.onLoad}/><button className="action-outline" onClick={removeCompanySignature} disabled={saving}>Remove signature</button></div>}{settingsSignatureImage.error && settings.signatureStoragePath.trim() && <p className="storage-warning" role="status">{settingsSignatureImage.error}</p>}<h3>Banking information</h3><div className="form-grid"><SettingField label="Account name" field="accountName" settings={settings} setSettings={setSettings}/><SettingField label="Bank" field="bank" settings={settings} setSettings={setSettings}/><SettingField label="Account number" field="accountNumber" settings={settings} setSettings={setSettings}/><SettingField label="Branch" field="branch" settings={settings} setSettings={setSettings}/><SettingField label="Branch code" field="branchCode" settings={settings} setSettings={setSettings}/><SettingField label="SWIFT code" field="swift" settings={settings} setSettings={setSettings}/></div><h3>Tax &amp; payment terms</h3><label className="toggle-row" htmlFor="vat-registered"><input id="vat-registered" type="checkbox" checked={settings.vatRegistered} onChange={event => setSettings({ ...settings, vatRegistered: event.target.checked })}/> VAT registered</label><div className="form-grid"><Field label="VAT rate (%)" type="number" value={settings.vatRate} onChange={value => setSettings({ ...settings, vatRate: Math.min(100, parseNonNegativeInput(value)) })}/><label className="field"><span>Pricing method</span><select value={settings.vatInclusive ? 'inclusive' : 'exclusive'} onChange={event => setSettings({ ...settings, vatInclusive: event.target.value === 'inclusive' })}><option value="exclusive">VAT exclusive</option><option value="inclusive">VAT inclusive</option></select></label><Field label="Default payment terms" value={settings.paymentTerms} onChange={value => setSettings({ ...settings, paymentTerms: value })}/></div><h3>Document numbering</h3><div className="form-grid"><SettingField label="Invoice prefix" field="invoicePrefix" settings={settings} setSettings={setSettings}/><SettingField label="Quotation prefix" field="quotationPrefix" settings={settings} setSettings={setSettings}/><SettingField label="Receipt prefix" field="receiptPrefix" settings={settings} setSettings={setSettings}/><Field label="Invoice starting sequence" type="number" value={settings.invoiceSequence} onChange={value => setSettings({ ...settings, invoiceSequence: Math.max(1, parseNonNegativeInput(value)) })}/><Field label="Quotation starting sequence" type="number" value={settings.quotationSequence} onChange={value => setSettings({ ...settings, quotationSequence: Math.max(1, parseNonNegativeInput(value)) })}/><Field label="Receipt starting sequence" type="number" value={settings.receiptSequence} onChange={value => setSettings({ ...settings, receiptSequence: Math.max(1, parseNonNegativeInput(value)) })}/></div></div><div className="modal-footer"><button className="primary-action" onClick={commitSettings} disabled={saving}>Save Settings</button></div></section></div>}
     {showCustomers && <div className="modal-backdrop" onClick={event => { if (event.target === event.currentTarget) setShowCustomers(false) }}><section className="modal-card customer-modal" role="dialog" aria-modal="true" aria-labelledby="customers-title"><div className="modal-header"><div><h2 id="customers-title">Customer Directory</h2><p>{cloud.customersLoading ? 'Loading customers…' : `${customers.length} saved customers`}</p></div><button className="icon-button" onClick={() => setShowCustomers(false)} aria-label="Close directory"><X/></button></div><label className="search-box customer-directory-search"><Search size={16}/><input aria-label="Search customers" value={customerSearch} onChange={event => setCustomerSearch(event.target.value)} placeholder="Search customers by name, company or email…" /></label><div className="customer-directory-list">{cloud.customersLoading ? <p>Loading customers…</p> : matchingCustomers.length ? matchingCustomers.map(customer => { const summary = getCustomerFinancialSummary(customerSummaries, customer); const docCount = summary.docCount; const invoicedCents = summary.invoicedCents; const receivedCents = summary.receivedCents; const outstandingCents = summary.outstandingCents; return <button key={customer.id} onClick={() => { if (!customerFieldsLocked) updateCurrent({ customer }); setShowCustomers(false) }} disabled={customerFieldsLocked}><span className="customer-initial">{customer.name.slice(0, 1).toUpperCase()}</span><span><b>{customer.name}</b><small>{customer.company || 'Individual customer'} · {customer.email || 'No email'} · {docCount} documents</small><small>Invoiced {formatCentsNAD(invoicedCents)} · Received {formatCentsNAD(receivedCents)} · Balance {formatCentsNAD(outstandingCents)}</small></span><ChevronDown size={15}/></button> }) : <p>No customers match this search. Add a customer from the document form.</p>}</div><div className="modal-footer"><button className="primary-action" onClick={() => setShowCustomers(false)}>Done</button></div></section></div>}
     {showPayment && <div className="modal-backdrop" onClick={event => { if (event.target === event.currentTarget) setShowPayment(false) }}><section className="modal-card payment-modal" role="dialog" aria-modal="true" aria-labelledby="payment-title"><div className="modal-header"><div><h2 id="payment-title">Record Payment</h2><p>Record an actual payment to create a linked receipt.</p></div><button className="icon-button" onClick={() => setShowPayment(false)} aria-label="Close payment"><X/></button></div><div className="form-grid"><Field label="Amount received (N$)" type="number" value={paymentAmount} onChange={setPaymentAmount}/><label className="field"><span>Payment method</span><select value={paymentMethod} onChange={event => setPaymentMethod(event.target.value)}><option>Cash</option><option>Bank Transfer</option><option>Card</option></select></label></div><div className="modal-footer"><button className="action-outline" onClick={() => setShowPayment(false)}>Cancel</button><button className="primary-action" onClick={createReceipt} disabled={saving}><ReceiptText size={15}/> Save Payment &amp; Receipt</button></div></section></div>}
+    {deleteTarget && deletionImpact && isActiveAdmin && (
+      <div className="modal-backdrop" onClick={event => { if (event.target === event.currentTarget) closeDeleteDialog() }}>
+        <section className="modal-card delete-modal" role="dialog" aria-modal="true" aria-labelledby="delete-doc-title">
+          <div className="modal-header">
+            <div>
+              <h2 id="delete-doc-title">Permanently Delete {deleteTarget.kind}</h2>
+              <p>Administrator authorization is required to permanently remove saved business records.</p>
+            </div>
+            <button className="icon-button" onClick={closeDeleteDialog} disabled={deleting} aria-label="Close delete confirmation">
+              <X />
+            </button>
+          </div>
+          <form onSubmit={confirmPermanentDelete} className="delete-modal-form">
+            <div className="delete-warning-box" role="alert">
+              <AlertTriangle size={18} />
+              <div>
+                <strong>This action is permanent and cannot be undone.</strong>
+                <span>The selected document and its associated records will be permanently removed.</span>
+              </div>
+            </div>
+
+            <div className="delete-meta-card">
+              <div><span>Document Type</span><strong>{deletionImpact.target.kind}</strong></div>
+              <div><span>Document Number</span><strong>{deletionImpact.target.number || 'Draft'}</strong></div>
+              <div><span>Customer</span><strong>{deletionImpact.target.customerCompany || deletionImpact.target.customerName || '—'}</strong></div>
+              <div><span>Amount</span><strong>{money(deletionImpact.target.grandTotal)}</strong></div>
+            </div>
+
+            {deletionImpact.warnings.length > 0 && (
+              <div className="delete-impact-list">
+                <b>Impact summary</b>
+                {deletionImpact.warnings.map((warning, idx) => (
+                  <p key={idx}>{warning}</p>
+                ))}
+                {deletionImpact.linkedReceipts.length > 0 && (
+                  <ul>
+                    {deletionImpact.linkedReceipts.map(r => (
+                      <li key={r.id}>Receipt {r.number} ({money(r.amount)}) — will be permanently deleted</li>
+                    ))}
+                  </ul>
+                )}
+                {deletionImpact.affectedInvoice && (
+                  <p className="delete-recalc-line">
+                    Invoice {deletionImpact.affectedInvoice.number}: Paid {money(deletionImpact.affectedInvoice.previousPaid)} → {money(deletionImpact.affectedInvoice.nextPaid)} · Remaining balance {money(deletionImpact.affectedInvoice.nextOutstanding)} ({deletionImpact.affectedInvoice.nextStatus})
+                  </p>
+                )}
+              </div>
+            )}
+
+            <label className="delete-confirm-check">
+              <input
+                type="checkbox"
+                checked={deleteConfirmed}
+                disabled={deleting}
+                onChange={event => {
+                  setDeleteConfirmed(event.target.checked)
+                  if (deleteError) setDeleteError('')
+                }}
+              />
+              <span>I understand that deleting <b>{deletionImpact.target.kind} {deletionImpact.target.number || 'Draft'}</b> is permanent and cannot be reversed.</span>
+            </label>
+
+            <label className="field">
+              <span><Lock size={12} className="delete-lock-icon" />Deletion password <b className="required">*</b></span>
+              <input
+                type="password"
+                autoComplete="off"
+                placeholder="Enter deletion password"
+                value={deletePassword}
+                disabled={deleting}
+                onChange={event => {
+                  setDeletePassword(event.target.value)
+                  if (deleteError) setDeleteError('')
+                }}
+              />
+            </label>
+
+            {deleteError && <p className="delete-error-banner" role="alert">{deleteError}</p>}
+
+            <div className="modal-footer">
+              <button type="button" className="action-outline" onClick={closeDeleteDialog} disabled={deleting}>Cancel</button>
+              <button
+                type="submit"
+                className="danger-action"
+                disabled={deleting || !deleteConfirmed || !deletePassword}
+              >
+                <Trash2 size={15} /> {deleting ? 'Deleting…' : 'Delete Permanently'}
+              </button>
+            </div>
+          </form>
+        </section>
+      </div>
+    )}
   </main>
 }
 

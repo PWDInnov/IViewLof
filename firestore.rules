@@ -48,21 +48,25 @@ service cloud.firestore {
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAt'])
           && request.resource.data.status in ['accepted', 'rejected', 'expired', 'cancelled', 'void'])
         || (resource.data.documentType == 'invoice'
-          && resource.data.status in ['issued', 'partially_paid', 'overdue']
+          && resource.data.status in ['issued', 'partially_paid', 'paid', 'overdue']
           && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['amountPaid', 'outstandingBalance', 'status', 'updatedAt'])
-          && request.resource.data.amountPaid >= resource.data.amountPaid
+          && request.resource.data.amountPaid >= 0
           && request.resource.data.amountPaid <= resource.data.grandTotal
           && request.resource.data.outstandingBalance >= 0
-          && request.resource.data.status in ['partially_paid', 'paid', 'overdue'])
+          && request.resource.data.status in ['issued', 'partially_paid', 'paid', 'overdue'])
       );
-      allow delete: if false;
+      allow delete: if isAdministrator();
       match /items/{itemId} {
         function parentPath() {
           return /databases/$(database)/documents/documents/$(documentId);
         }
         allow read: if isAdministrator();
-        allow create, update, delete: if isAdministrator()
+        allow create, update: if isAdministrator()
           && ((!exists(parentPath()) && getAfter(parentPath()).data.status in ['draft', 'issued'])
+            || (exists(parentPath()) && get(parentPath()).data.status == 'draft'
+              && getAfter(parentPath()).data.status in ['draft', 'issued']));
+        allow delete: if isAdministrator()
+          && (!existsAfter(parentPath())
             || (exists(parentPath()) && get(parentPath()).data.status == 'draft'
               && getAfter(parentPath()).data.status in ['draft', 'issued']));
       }
@@ -70,7 +74,8 @@ service cloud.firestore {
 
     match /payments/{paymentId} {
       allow read, create: if isAdministrator();
-      allow update, delete: if false;
+      allow update: if false;
+      allow delete: if isAdministrator();
     }
 
     match /document_sequences/{sequenceId} {
