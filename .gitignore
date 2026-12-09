@@ -8,7 +8,11 @@
 /out/
 
 # production
-/build
+/build/*
+!/build/icon.ico
+!/build/icon.png
+!/build/installer.nsi
+/dist-desktop/
 
 # debug
 npm-debug.log*

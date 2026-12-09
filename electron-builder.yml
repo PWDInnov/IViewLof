@@ -1,0 +1,29 @@
+appId: com.independenceviewloft.businessmanager
+productName: Independence View Loft Business Manager
+copyright: Copyright © Independence View Loft Tours and Shuttle
+directories:
+  buildResources: build
+  output: dist-desktop
+asar: true
+files:
+  - electron/**/*
+  - package.json
+  - "!node_modules/**/*"
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  artifactName: Independence-View-Loft-Business-Manager-Setup-${version}.exe
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Independence View Loft Business Manager
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+  deleteAppDataOnUninstall: false
